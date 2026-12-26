@@ -60,6 +60,10 @@ struct Tab {
     pending: Option<String>,
     /// Made by us and still on the blank page every tab begins with.
     fresh: bool,
+    /// The engine's number for the journey under way.
+    trip: u64,
+    /// What is on screen is the engine's error page.
+    failed: bool,
     hidden: Option<Instant>,
 }
 
@@ -125,8 +129,9 @@ pub fn run(args: Args) -> Result<()> {
             PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into())).join("HASTE Browser")
         });
         let store = Store::open(base.join("profili").join(&args.profile)).map_err(|e| Error::new(E_FAIL, format!("La cartella dei dati non si apre: {e}")))?;
-        // Only the first normal window of a profile owns its session, until it closes.
-        let first = !args.private && {
+        // Only the first normal window of a profile owns its session, until it closes. One opened
+        // from another window starts empty and leaves the saved session alone.
+        let first = !args.private && !args.fresh && {
             let lock: String = store.dir.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
             let owner = CreateMutexW(None, false, &HSTRING::from(format!("Local\\haste-{}", lock.to_lowercase())))?;
             let free = GetLastError() != ERROR_ALREADY_EXISTS;
@@ -340,6 +345,7 @@ impl App {
         };
         let Some((url, front)) = self.tab(id, |t| {
             t.opening = false;
+            engine::mute(&view, t.muted);
             t.engine = Some((ctl.clone(), view.clone()));
             // Typed while the tab was being made; a page's own window is already on its way.
             t.pending.clone().or((!popup).then(|| t.page.url.clone()))
@@ -355,7 +361,7 @@ impl App {
         engine::show(&ctl, front && !self.minimised());
         self.arrange();
         if let Some(url) = url {
-            let _ = engine::navigate(&view, &url);
+            self.navigate(id, &view, &url);
         }
         if front && !self.editing.get() {
             let _ = unsafe { ctl.MoveFocus(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
@@ -364,11 +370,11 @@ impl App {
 
     pub fn on_address(&self, id: u32, url: String) {
         let changed = self.tab(id, |t| {
+            t.pending = None;
             if t.fresh && url == "about:blank" {
                 return;
             }
             t.fresh = false;
-            t.pending = None;
             if t.page.url != url {
                 t.page = Page { url, title: std::mem::take(&mut t.page.title), at: 0 };
             }
@@ -393,29 +399,46 @@ impl App {
         self.redraw();
     }
 
-    pub fn on_progress(&self, id: u32, step: u8) {
+    pub fn on_leaving(&self, id: u32, trip: u64) {
         self.tab(id, |t| {
-            t.progress = step;
-            if step == 1 {
-                (t.asleep, t.typed) = (false, false);
+            (t.progress, t.trip) = (1, trip);
+            (t.asleep, t.typed) = (false, false);
+        });
+        self.redraw();
+    }
+
+    pub fn on_arriving(&self, id: u32, failed: bool) {
+        self.tab(id, |t| (t.progress, t.failed) = (2, failed));
+        self.redraw();
+    }
+
+    /// The address was a file. A tab that has shown nothing yet goes back to having no address.
+    pub fn on_download(&self, id: u32) {
+        self.tab(id, |t| {
+            (t.progress, t.pending) = (0, None);
+            if t.fresh {
+                t.page = Page::default();
             }
         });
         self.redraw();
     }
 
-    pub fn on_loaded(&self, id: u32, ok: bool) {
+    /// False when `trip` is not the journey the tab is on any more.
+    pub fn on_loaded(&self, id: u32, trip: u64, ok: bool) -> bool {
         let page = self.tab(id, |t| {
-            t.progress = 0;
-            t.page.at = store::now();
-            t.page.clone()
+            (t.trip == trip).then(|| {
+                t.progress = 0;
+                t.page.at = store::now();
+                t.page.clone()
+            })
         });
-        if let Some((page, _)) = page {
-            let web = page.url.starts_with("http://") || page.url.starts_with("https://");
-            if ok && web && !self.args.private && self.settings.borrow().history {
-                self.keep(self.store.add_visit(&page));
-            }
+        let Some((Some(page), _)) = page else { return false };
+        let web = page.url.starts_with("http://") || page.url.starts_with("https://");
+        if ok && web && !self.args.private && self.settings.borrow().history {
+            self.keep(self.store.add_visit(&page));
         }
         self.redraw();
+        true
     }
 
     pub fn on_audio(&self, id: u32, on: bool) {
@@ -579,15 +602,19 @@ impl App {
         self.editing.set(false);
         self.show_address();
         match view {
-            Some(v) => {
-                if engine::navigate(&v, url).is_err() {
-                    self.notice("Questo indirizzo non è valido.");
-                }
-            }
+            Some(v) => self.navigate(id, &v, url),
             None => self.wake(id),
         }
         self.arrange();
         self.focus_page();
+    }
+
+    fn navigate(&self, id: u32, view: &View, url: &str) {
+        if engine::navigate(view, url).is_err() {
+            self.on_download(id);
+            self.show_address();
+            self.notice("Questo indirizzo non è valido.");
+        }
     }
 
     fn focus_page(&self) {
@@ -700,6 +727,13 @@ impl App {
             Cmd::Forward => self.with(|v| unsafe { v.GoForward() }),
             Cmd::Reload if self.env().is_none() => self.start_engine(),
             Cmd::Reload if self.view().is_none() => self.wake(self.current()),
+            Cmd::Reload | Cmd::HardReload if self.tabs.borrow()[i].fresh => {
+                // The page never came: there is nothing to load again but its address.
+                let url = self.url();
+                if let Some(v) = self.view().filter(|_| !url.is_empty()) {
+                    self.navigate(self.current(), &v, &url);
+                }
+            }
             Cmd::Reload => self.with(|v| unsafe { v.Reload() }),
             Cmd::Stop => self.with(|v| unsafe { v.Stop() }),
             Cmd::HardReload => if let Some(v) = self.view() { engine::hard_reload(&v) },
@@ -720,7 +754,8 @@ impl App {
                 self.redraw();
             }
             Cmd::Mute => if let Some(v) = self.view() {
-                let muted = engine::mute(&v);
+                let muted = !self.tabs.borrow()[i].muted;
+                engine::mute(&v, muted);
                 self.tab(self.current(), |t| t.muted = muted);
                 self.redraw();
             },
@@ -1060,7 +1095,7 @@ impl App {
                 layout: &layout, theme: self.theme.get(), fonts: &self.fonts.borrow(),
                 tabs: tabs.iter().map(|t| TabLook { title: paint::title(&t.page.title, &t.page.url), icon: t.icon.as_ref(), resting: t.asleep || t.engine.is_none() && !t.opening && !t.page.url.is_empty(), audio: t.audio, muted: t.muted }).collect(),
                 active: self.active.get(), hover: self.hover.get(), down: self.down.get(),
-                back: t.back, forward: t.forward, progress: t.progress, url: t.pending.as_deref().unwrap_or(&t.page.url), pending: t.pending.is_some(),
+                back: t.back, forward: t.forward, progress: t.progress, url: t.pending.as_deref().unwrap_or(&t.page.url), pending: t.pending.is_some() || t.fresh || t.failed || t.engine.is_none(),
                 warn: self.bad.borrow().contains(rules::host(&t.page.url)),
                 starred: self.bookmarks.borrow().iter().any(|p| p.url == t.page.url),
                 editing: self.editing.get(), memory: &self.memory.borrow(), notice: &self.notice.borrow(),
@@ -1184,7 +1219,12 @@ impl App {
         if !self.args.private {
             let mut have = HashSet::new();
             let known = self.bookmarks.borrow().iter().chain(&self.store.history())
-                .map(|p| (rules::pretty(&p.url).to_string(), p.title.clone()))
+                .map(|p| {
+                    // Shown short only when the short form leads back to the same place.
+                    let short = rules::pretty(&p.url);
+                    let same = self.resolve(short).is_some_and(|u| u.trim_end_matches('/') == p.url.trim_end_matches('/'));
+                    (if same { short } else { &p.url }.to_string(), p.title.clone())
+                })
                 .filter(|(u, _)| have.insert(u.clone())).collect();
             *self.known.borrow_mut() = known;
         }
@@ -1202,8 +1242,12 @@ impl App {
     }
 
     fn suggest(&self) {
-        *self.words.lock().unwrap() = rules::suggest(&self.known.borrow(), &self.typed());
-        let list = self.drop.borrow().clone();
+        let (typed, list) = (self.typed(), self.drop.borrow().clone());
+        // An arrow key put this text there: the list it came from stays.
+        if list.as_ref().is_some_and(|l| engine::chosen(l) == typed && !typed.is_empty()) {
+            return;
+        }
+        *self.words.lock().unwrap() = rules::suggest(&self.known.borrow(), &typed);
         if let Some(list) = list {
             let _ = unsafe { list.ResetEnumerator() };
         }

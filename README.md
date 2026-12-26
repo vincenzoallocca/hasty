@@ -31,7 +31,7 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\HASTE Browser`, ed eliminando 
 - Preferiti (importa ed esporta il file HTML di qualsiasi browser), cronologia, download, stampa, zoom, strumenti di sviluppo.
 - Finestre private: niente cronologia, cookie o dati su disco.
 - Blocco delle principali reti pubblicitarie e di tracciamento, anche nelle finestre private.
-- Schede ferme sospese dopo 5 minuti e poi scaricate, mai se contengono testo scritto o suonano.
+- Schede ferme sospese dopo 5 minuti e poi scaricate, mai se vi trovano testo scritto o se suonano.
 - La memoria usata è sempre nella barra; un clic mostra quanto pesa la finestra e quanto il motore.
 
 Le scorciatoie sono quelle di Chrome ed Edge. `Maiusc+Esc` apre la pagina Memoria.
@@ -45,6 +45,8 @@ Le scorciatoie sono quelle di Chrome ed Edge. `Maiusc+Esc` apre la pagina Memori
 - **La lista dei blocchi è breve** (circa cento reti), non è EasyList: qualche annuncio passa.
 - **Una scheda sospesa non riceve notifiche**; una scaricata perde la cronologia avanti/indietro.
 - **Chiudere una scheda non chiede conferma**, nemmeno se il sito vorrebbe.
+- **Il testo scritto** in componenti che il sito tiene chiusi (rari) non si vede: quella scheda potrebbe essere scaricata lo stesso.
+- **La sessione salvata** è quella della prima finestra; quelle aperte con Ctrl+N non vengono riprese.
 - **Le password** si possono salvare ma non rivedere né importare.
 - **Schede e pulsanti non parlano ai lettori di schermo**; barra, menu e pagine sì.
 - Solo in italiano, solo Windows x64. L'EXE non è firmato.

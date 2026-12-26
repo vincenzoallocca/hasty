@@ -52,6 +52,14 @@ try {
   const web = await p.run(`(async()=>({wasm:typeof WebAssembly,gl:!!document.createElement('canvas').getContext('webgl2'),gpu:!!(navigator.gpu&&await navigator.gpu.requestAdapter())}))()`);
   check('WebAssembly, WebGL 2 and WebGPU', web?.wasm === 'object' && web.gl && web.gpu, web);
   let r = await p.run(ads); check('ads and trackers are refused', r?.ads === 'refused' && r.tracker === 'refused', r);
+  // A frame from another site runs apart from the page, so it is listed only if it was let in.
+  const frame = async url => {
+    await p.run(`new Promise(d=>{const f=document.createElement('iframe');f.src='${url}';f.onload=()=>d();document.body.append(f);setTimeout(d,4000)})`); await wait(300);
+    const at = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).filter(t => t.type === 'iframe').map(t => t.url);
+    await p.run(`document.querySelector('iframe').remove()`); return at;
+  };
+  const ad = await frame('https://securepubads.g.doubleclick.net/static/topics/topics_frame.html'), plain = await frame('https://example.com/');
+  check('…and in frames, while other frames open', ad.length === 0 && plain[0] === 'https://example.com/', [ad, plain]);
   check('a script cannot open a window by itself', await p.run(`window.open('/two')===null`));
   check('a site cannot read the browser\'s pages', await p.run(`fetch('haste://cronologia/').then(()=>'read',()=>'refused')`) === 'refused');
   await p.run(`chrome.webview.postMessage(JSON.stringify({a:'clear-history'}));chrome.webview.postMessage(JSON.stringify({a:'set',k:'restore',v:'false'}))`); await wait(400);
@@ -76,6 +84,8 @@ try {
   check('a page cannot write under another address', fake === 'about:blank' && !saved().tabs.some(t => t.url.endsWith('/bank')), [fake, saved().tabs]);
   await p.run(`0`); for (const t of await targets()) if (t.url === 'about:blank') { const q = await talk(t); await q.send('Runtime.evaluate', { expression: 'window.close()' }); q.close(); }
   await until(async () => (await targets()).length === 1);
+  const slow = type(app, 'http://[');
+  check('an invalid address goes away', slow === base, slow);
   p.close(); await wait(1800);
   check('the session is saved', saved().tabs.length === 1 && saved().tabs[0].title === 'uno', saved());
 

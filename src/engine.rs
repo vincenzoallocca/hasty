@@ -119,17 +119,28 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             }
             Ok(())
         })), &mut t)?;
-        view.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, _| {
-            app().on_progress(id, 1);
+        view.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let mut trip = 0;
+            if let Some(a) = args {
+                a.NavigationId(&mut trip)?;
+            }
+            app().on_leaving(id, trip);
             Ok(())
         })), &mut t)?;
-        view.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, _| {
-            app().on_progress(id, 2);
+        view.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, args| {
+            app().on_arriving(id, args.is_some_and(|a| flag(|b| a.IsErrorPage(b))));
             Ok(())
         })), &mut t)?;
         view.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |v, args| {
-            let ok = args.is_some_and(|a| flag(|b| a.IsSuccess(b)));
-            app().on_loaded(id, ok);
+            let (mut ok, mut trip) = (false, 0);
+            if let Some(a) = args {
+                ok = flag(|b| a.IsSuccess(b));
+                a.NavigationId(&mut trip)?;
+            }
+            if !app().on_loaded(id, trip, ok) {
+                // Another address was entered meanwhile: this is the old one giving way.
+                return Ok(());
+            }
             if let Some(v) = v {
                 // A page that was refused, stopped or turned into a download never arrived.
                 app().on_address(id, text(|p| v.Source(p)));
@@ -176,6 +187,14 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             }
             Ok(())
         })), &mut t)?;
+        view.add_FrameNavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            if let Some(a) = args {
+                if app().blocks(id, &text(|p| a.Uri(p))) {
+                    a.SetCancel(true)?;
+                }
+            }
+            Ok(())
+        })), &mut t)?;
         view.AddWebResourceRequestedFilter(w!("haste://*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)?;
         if let Ok(v) = view.cast::<ICoreWebView2_22>() {
             for f in crate::shield::filters() {
@@ -195,6 +214,7 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
                 let mut what = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                 a.ResourceContext(&mut what)?;
                 // Sponsored links pass through these hosts: a page somebody opened is let through.
+                // Frames say DOCUMENT too; they are refused as they start (FrameNavigationStarting).
                 if what != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && app().blocks(id, &url) {
                     a.SetResponse(&env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?)?;
                 }
@@ -219,8 +239,8 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             v.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(move |v, _| {
                 // The address led to a file: the page on screen is still the old one.
                 if let Some(v) = v {
-                    app().on_progress(id, 0);
-                   app().on_address(id, text(|p| v.Source(p)));
+                    app().on_download(id);
+                    app().on_address(id, text(|p| v.Source(p)));
                 }
                 Ok(())
             })), &mut t)?;
@@ -256,6 +276,12 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The line picked in the address bar's list, if any.
+pub fn chosen(list: &windows::Win32::UI::Shell::IAutoCompleteDropDown) -> String {
+    let mut flags = 0;
+    text(|p| unsafe { list.GetDropDownStatus(&mut flags, p) })
 }
 
 /// The shortcut being pressed now, if it is one of ours.
@@ -313,10 +339,10 @@ pub fn show(ctl: &Controller, on: bool) {
 pub fn sleep(id: u32, view: &View) -> Result<()> {
     let paused = view.cast::<ICoreWebView2_3>()?;
     // Any text at all counts: frameworks copy what is typed into the default value.
-    let look = w!("(()=>{try{const plain=/^(hidden|submit|button|reset|image|range|color)$/;const typed=r=>{for(const e of r.querySelectorAll('*')){if(e.shadowRoot&&typed(e.shadowRoot))return true;const n=e.localName;if(n==='textarea'){if(e.value)return true}else if(n==='input'){if(e.type==='checkbox'||e.type==='radio'){if(e.checked!==e.defaultChecked)return true}else if(!plain.test(e.type)&&e.value)return true}else if(n==='select'){for(const o of e.options)if(o.selected&&!o.defaultSelected&&o.index>0)return true}else if(n==='iframe'){if(e.offsetWidth>300&&e.offsetHeight>100)return true}else if(e.isContentEditable&&e.textContent.trim())return true}return false};return typed(document)?1:0}catch(_){return 1}})()");
+    let look = w!("(()=>{try{const plain=/^(hidden|submit|button|reset|image|range|color)$/;const typed=r=>{for(const e of r.querySelectorAll('*')){if(e.shadowRoot&&typed(e.shadowRoot))return true;const n=e.localName;if(n==='textarea'){if(e.value)return true}else if(n==='input'){if(e.type==='checkbox'||e.type==='radio'){if(e.checked!==e.defaultChecked)return true}else if(!plain.test(e.type)&&e.value)return true}else if(n==='select'){for(const o of e.options)if(o.selected&&!o.defaultSelected&&o.index>0)return true}else if(n==='iframe'){let d=null;try{d=e.contentDocument}catch(_){}if(d?typed(d):e.offsetWidth>20&&e.offsetHeight>20)return true}else if(e.isContentEditable&&e.textContent.trim())return true}return false};return typed(document)?1:0}catch(_){return 1}})()");
     unsafe {
         view.ExecuteScript(look, &ExecuteScriptCompletedHandler::create(Box::new(move |done, answer| {
-            // Text inside another site's frame cannot be seen, so a large frame counts too.
+            // Text inside another site's frame cannot be seen, so a visible one counts too.
             let typed = done.is_err() || answer != "0";
             paused.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(move |done, ok| {
                 app().on_asleep(id, done.is_ok() && ok, typed);
@@ -326,10 +352,10 @@ pub fn sleep(id: u32, view: &View) -> Result<()> {
     }
 }
 
-pub fn mute(view: &View) -> bool {
-    let Ok(v) = view.cast::<ICoreWebView2_8>() else { return false };
-    let muted = !flag(|b| unsafe { v.IsMuted(b) });
-    unsafe { v.SetIsMuted(muted).is_ok() && muted }
+pub fn mute(view: &View, on: bool) {
+    if let Ok(v) = view.cast::<ICoreWebView2_8>() {
+        let _ = unsafe { v.SetIsMuted(on) };
+    }
 }
 
 pub fn downloads(view: &View) {
