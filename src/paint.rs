@@ -135,9 +135,12 @@ const LIGHT: Theme = Theme { dark: false, strip: rgb(0xd9d5cb), bar: rgb(0xf2f0e
 /// A private window is oxblood in both themes, so it is never mistaken for the other kind.
 const PRIVATE: Theme = Theme { dark: true, strip: rgb(0x2a0703), bar: rgb(0x4a0d06), field: rgb(0x2a0703), ink: rgb(0xf2f0eb), soft: rgb(0xd9b3ac), line: rgb(0x7a2a20), hover: rgb(0x641609), red: rgb(0xff8a73) };
 
-pub fn theme(private: bool) -> Theme {
-    if private {
-        return PRIVATE;
+pub fn theme(private: bool, look: i32) -> Theme {
+    match look {
+        _ if private => return PRIVATE,
+        1 => return LIGHT,
+        2 => return DARK,
+        _ => {}
     }
     let (mut light, mut size) = (1u32, 4u32);
     let _ = unsafe {
@@ -208,6 +211,8 @@ pub struct Look<'a> {
     /// 0 idle, 1 asked, 2 arriving.
     pub progress: u8,
     pub url: &'a str,
+    /// The address is still on its way: nothing is promised about it.
+    pub pending: bool,
     pub warn: bool,
     pub starred: bool,
     pub editing: bool,
@@ -267,6 +272,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
     let p = |v| px(v, l.scale);
     let pen = Pen { dc, look };
     let lit = |h: Hit| look.hover == h;
+    let starry = !look.url.is_empty() && !look.url.starts_with("haste://");
     let bar = Rect { x: 0, y: l.strip, w: l.width, h: p(44) };
     pen.fill(Rect { x: 0, y: 0, w: l.width, h: l.strip }, t.strip);
     pen.fill(bar, t.bar);
@@ -311,7 +317,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
 
     for (h, r) in &l.parts {
         let (h, r) = (*h, *r);
-        let enabled = match h { Hit::Back => look.back, Hit::Forward => look.forward, Hit::Star => !look.url.is_empty(), _ => true };
+        let enabled = match h { Hit::Back => look.back, Hit::Forward => look.forward, Hit::Star => starry, _ => true };
         let red = h == Hit::Close && lit(h);
         if enabled && lit(h) {
             pen.fill(r, if red { rgb(0xc42b1c) } else if look.down == h { t.line } else { t.hover });
@@ -338,14 +344,15 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
     pen.fill(field, t.field);
     pen.frame(field, if look.editing { t.red } else { t.line }, if look.editing { p(2) } else { 1 });
     let star = l.parts.iter().find(|(h, _)| *h == Hit::Star).map(|(_, r)| r.inset(p(2)));
-    if let Some(r) = star.filter(|_| !look.url.is_empty()) {
+    if let Some(r) = star.filter(|_| starry) {
         if lit(Hit::Star) {
             pen.fill(r, t.hover);
         }
         pen.glyph(if look.starred { "\u{e735}" } else { "\u{e734}" }, r, if look.starred { t.red } else { t.soft });
     }
-    let safe = look.url.starts_with("https://") && !look.warn;
+    let safe = !look.pending && look.url.starts_with("https://") && !look.warn;
     let (glyph, c) = if look.editing || look.url.is_empty() { ("\u{e721}", t.soft) }
+        else if look.pending { ("\u{e774}", t.soft) }
         else if safe { ("\u{e72e}", t.soft) }
         else if look.warn || look.url.starts_with("http://") && !matches!(rules::host(look.url), "localhost" | "127.0.0.1" | "::1") { ("\u{e7ba}", t.red) }
         else { ("\u{e7c3}", t.soft) };

@@ -1,0 +1,66 @@
+# Architecture
+
+```
+main.rs    command line
+app.rs     the window, tabs, commands (one thread, one App)
+engine.rs  the only file that talks to WebView2
+paint.rs   layout, hit testing, themes, GDI drawing
+rules.rs   pure decisions: address or search, shortcuts, when a tab rests
+store.rs   settings, bookmarks, history, session on disk
+shield.rs  ad and tracker hosts
+pages.rs   haste:// pages
+```
+
+| Asked for | Where it is |
+|---|---|
+| Browser core, tabs, navigation, sessions | `app.rs` |
+| Engine adapter, network, cache, permissions, downloads | `engine.rs`, done by the engine itself |
+| History, bookmarks, settings | `store.rs` |
+| Privacy | `shield.rs` + the engine's tracking prevention + private windows |
+| Diagnostics | `haste://memoria/` |
+| Extensions | not built; see Limits in the README |
+
+## Why WebView2
+
+Compared on 26 December 2026.
+
+| Engine | What you ship | Windows sandbox | Security updates | Verdict |
+|---|---|---|---|---|
+| **WebView2** | nothing, it is part of Windows 11 | yes, Chromium's | Microsoft, automatic | chosen |
+| CEF | about 140 MB compressed | yes | yours to rebuild and ship, every two weeks | same engine, far more work and disk |
+| Servo 0.9 | 115 MB exe | **no**: its source starts content "Unsandboxed" on Windows | monthly, breaking | not safe for everyday browsing yet |
+| Ultralight 2 | proprietary | not verified | not verified | no WebGL statement found; not for the open web |
+| Ladybird, Gecko | no Windows embedding | – | – | not usable |
+
+Sources: [WebView2 process model](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-model), [CEF builds](https://cef-builds.spotifycdn.com/index.json), [CEF branches](https://chromiumembedded.github.io/cef/branches_and_building), [Servo 0.9](https://servo.org/blog/2026/12/11/servo-0.9.0-release/), [Servo's sandbox code](https://github.com/servo/servo/blob/v0.9.0/components/constellation/sandboxing.rs).
+
+The cost of the choice: it is Chromium underneath, and its memory is the engine's, not ours to shrink. What the browser can do is start fewer engine processes and rest the ones nobody looks at. Servo is worth another look when it has a sandbox on Windows: only `engine.rs` would change.
+
+## Memory
+
+1. A new tab and the start page have no web process: the window draws them.
+2. A restored session loads only the open tab.
+3. A hidden tab stops drawing and is told to use less memory, at once.
+4. After 5 minutes (1 when memory is nearly full) it is suspended.
+5. After 30 minutes suspended it is unloaded, keeping its address and title. Never with typed text, a large embedded frame (what is typed there cannot be seen) or sound.
+
+`rules::rest` holds 4 and 5 and is tested.
+
+## Threads and callbacks
+
+Everything runs on the window's thread. Windows and the engine can call back in while being called, so no `RefCell` borrow is held across such a call. Work asked for inside an engine callback is queued (`Later`) and done after it returns, because the engine waits for its callbacks.
+
+## Threats
+
+| Threat | Answer |
+|---|---|
+| A page attacks the computer | the engine's own sandbox and site isolation; no browser flags are changed |
+| A page gives orders to the browser | messages count only when their source is `haste://`; host objects are off |
+| A page reads history or settings | other origins cannot fetch or frame `haste://` |
+| A title or address carries HTML | escaped, and the policy runs one script with a random number |
+| `javascript:` or `user@host` in the bar | searched, never opened |
+| A bad certificate | the engine's warning page; the lock becomes a warning for that host |
+| Windows nobody clicked for | refused |
+| Traces of a private window | its own engine profile in memory; no history, session or settings are written |
+
+Passwords are off by default; when on, the engine stores them in the Windows profile. SmartScreen stays on.

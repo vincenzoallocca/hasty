@@ -1,0 +1,36 @@
+# Memory of one browser with the same four pages open, each in its own clean profile.
+#   memory.ps1 -Kind haste|chrome -Exe path [-Settle 25]
+# Counts only the processes this script started, told apart by their data folder, then closes them.
+param([string]$Kind, [string]$Exe, [int]$Settle = 25)
+$urls = "https://haste.it/", "https://en.wikipedia.org/wiki/Rust_(programming_language)", "https://news.ycombinator.com/", "https://doc.rust-lang.org/book/"
+$data = Join-Path $env:TEMP ("mem-" + [guid]::NewGuid())
+Add-Type 'using System;using System.Runtime.InteropServices;public class M{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string l);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);}'
+function Ours { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($data) } }
+function Say($what) {
+  $all = Ours; $shell = 0; $engine = 0
+  foreach ($c in $all) {
+    $q = Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue
+    if ($c.Name -eq "haste-browser.exe") { $shell += $q.PrivateMemorySize64 } else { $engine += $q.PrivateMemorySize64 }
+  }
+  "{0,-7} {1,-26} processes={2,2}  window={3,5:N1} MB  engine={4,6:N1} MB  total={5,6:N1} MB" -f $Kind, $what, @($all).Count, ($shell / 1MB), ($engine / 1MB), (($shell + $engine) / 1MB)
+}
+if ($Kind -eq "haste") {
+  $p = Start-Process $Exe "--data=$data" -PassThru; Start-Sleep 3; Say "empty window"
+  $h = (Get-Process -Id $p.Id).MainWindowHandle; $e = [M]::FindWindowEx($h, [IntPtr]::Zero, "Edit", $null)
+  $first = $true
+  foreach ($u in $urls) {
+    if (-not $first) { [void][M]::PostMessage($h, 0x111, [IntPtr]100, [IntPtr]0); Start-Sleep -Milliseconds 400 }
+    $first = $false
+    [void][M]::SendMessage($e, 0xC, [IntPtr]::Zero, $u); [void][M]::PostMessage($e, 0x100, [IntPtr]13, [IntPtr]0); Start-Sleep 3
+  }
+  Start-Sleep $Settle; Say "4 pages open"
+  [void][M]::PostMessage($h, 0x111, [IntPtr]110, [IntPtr]0); Start-Sleep 12; Say "3 of 4 suspended"
+  [void]$p.CloseMainWindow(); [void]$p.WaitForExit(5000); Start-Sleep 2
+  $p = Start-Process $Exe "--data=$data" -PassThru; Start-Sleep 12; Say "same session, reopened"
+} else {
+  $p = Start-Process $Exe "--user-data-dir=$data --no-first-run --no-default-browser-check about:blank" -PassThru; Start-Sleep 6; Say "empty window"
+  Start-Process $Exe ("--user-data-dir=$data " + ($urls -join " ")); Start-Sleep (12 + $Settle); Say "4 pages open"
+}
+[void]$p.CloseMainWindow(); Start-Sleep 3
+Ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep 1; Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue

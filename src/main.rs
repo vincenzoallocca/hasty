@@ -31,8 +31,8 @@ fn args(list: impl Iterator<Item = String>) -> Args {
         } else if s == "--new-window" {
             a.fresh = true;
         } else if let Some(p) = s.strip_prefix("--profile=") {
-            // It becomes a folder name and a profile name.
-            let p: String = p.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).take(40).collect();
+            // It becomes a folder name and an engine profile name, which takes only these.
+            let p: String = p.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_')).take(40).collect();
             if !p.trim().is_empty() {
                 a.profile = p.trim().into();
             }

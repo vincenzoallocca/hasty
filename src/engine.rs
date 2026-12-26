@@ -22,6 +22,14 @@ impl Opener {
             if let Some(view) = view {
                 let _ = self.0.SetNewWindow(view);
             }
+        }
+    }
+}
+
+/// The page that asked is kept waiting until this, whatever happened to its new tab.
+impl Drop for Opener {
+    fn drop(&mut self) {
+        unsafe {
             let _ = self.0.SetHandled(true);
             let _ = self.1.Complete();
         }
@@ -119,9 +127,13 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             app().on_progress(id, 2);
             Ok(())
         })), &mut t)?;
-        view.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        view.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |v, args| {
             let ok = args.is_some_and(|a| flag(|b| a.IsSuccess(b)));
             app().on_loaded(id, ok);
+            if let Some(v) = v {
+                // A page that was refused, stopped or turned into a download never arrived.
+                app().on_address(id, text(|p| v.Source(p)));
+            }
             Ok(())
         })), &mut t)?;
         view.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
@@ -203,6 +215,16 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             }
             Ok(())
         })), &mut t)?;
+        if let Ok(v) = view.cast::<ICoreWebView2_4>() {
+            v.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(move |v, _| {
+                // The address led to a file: the page on screen is still the old one.
+                if let Some(v) = v {
+                    app().on_progress(id, 0);
+                   app().on_address(id, text(|p| v.Source(p)));
+                }
+                Ok(())
+            })), &mut t)?;
+        }
         if let Ok(v) = view.cast::<ICoreWebView2_8>() {
             v.add_IsDocumentPlayingAudioChanged(&IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |v, _| {
                 if let Some(v) = v.and_then(|v| v.cast::<ICoreWebView2_8>().ok()) {
@@ -246,10 +268,20 @@ pub fn keys(vk: u32) -> Option<crate::rules::Cmd> {
 pub fn apply(view: &View, s: &crate::store::Settings) -> Result<()> {
     unsafe {
         let p = view.cast::<ICoreWebView2_13>()?.Profile()?;
-        p.SetPreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO)?;
+        p.SetPreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME(s.look.clamp(0, 2)))?;
         p.cast::<ICoreWebView2Profile3>()?
             .SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL(s.tracking.clamp(0, 3)))?;
         p.cast::<ICoreWebView2Profile6>()?.SetIsPasswordAutosaveEnabled(s.passwords)
+    }
+}
+
+/// What the engine itself remembers of the pages opened.
+pub fn clear_history(view: &View) -> Result<()> {
+    unsafe {
+        view.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingData(
+            COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY,
+            &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
+        )
     }
 }
 
@@ -280,10 +312,11 @@ pub fn show(ctl: &Controller, on: bool) {
 /// Looks for typed text first, then pauses the page. `App::on_asleep` hears how it went.
 pub fn sleep(id: u32, view: &View) -> Result<()> {
     let paused = view.cast::<ICoreWebView2_3>()?;
-    let look = w!("(()=>{try{for(const e of document.querySelectorAll('input,textarea,select,[contenteditable]')){if(e.isContentEditable){if(e.textContent.trim())return 1}else if(e.type==='hidden')continue;else if(e.type==='checkbox'||e.type==='radio'){if(e.checked!==e.defaultChecked)return 1}else if(e.tagName==='SELECT'){for(const o of e.options)if(o.selected!==o.defaultSelected&&e.selectedIndex>0)return 1}else if(e.value!==e.defaultValue)return 1}for(const f of document.querySelectorAll('iframe'))if(f.offsetWidth>300&&f.offsetHeight>100)return 2;return 0}catch(_){return 1}})()");
+    // Any text at all counts: frameworks copy what is typed into the default value.
+    let look = w!("(()=>{try{const plain=/^(hidden|submit|button|reset|image|range|color)$/;const typed=r=>{for(const e of r.querySelectorAll('*')){if(e.shadowRoot&&typed(e.shadowRoot))return true;const n=e.localName;if(n==='textarea'){if(e.value)return true}else if(n==='input'){if(e.type==='checkbox'||e.type==='radio'){if(e.checked!==e.defaultChecked)return true}else if(!plain.test(e.type)&&e.value)return true}else if(n==='select'){for(const o of e.options)if(o.selected&&!o.defaultSelected&&o.index>0)return true}else if(n==='iframe'){if(e.offsetWidth>300&&e.offsetHeight>100)return true}else if(e.isContentEditable&&e.textContent.trim())return true}return false};return typed(document)?1:0}catch(_){return 1}})()");
     unsafe {
         view.ExecuteScript(look, &ExecuteScriptCompletedHandler::create(Box::new(move |done, answer| {
-            // Text inside another site's frame cannot be seen, so a large frame counts as typed text.
+            // Text inside another site's frame cannot be seen, so a large frame counts too.
             let typed = done.is_err() || answer != "0";
             paused.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(move |done, ok| {
                 app().on_asleep(id, done.is_ok() && ok, typed);

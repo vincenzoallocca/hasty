@@ -1,0 +1,23 @@
+# Design
+
+The look is HASTE's own (haste.it): near-black ink, warm paper, one red, square corners. In a tool it stays quiet: the page is what matters.
+
+| Role | Dark | Light | Private |
+|---|---|---|---|
+| Tab strip | `#0a0a0a` | `#d9d5cb` | `#2a0703` |
+| Bar, open tab, own pages | `#1c1b1a` | `#f2f0eb` | `#4a0d06` |
+| Field | `#0a0a0a` | `#ffffff` | `#2a0703` |
+| Text | `#f2f0eb` | `#0a0a0a` | `#f2f0eb` |
+| Quiet text | `#a8a399` | `#57534c` | `#d9b3ac` |
+| Red | `#ff5a3d` | `#d4200a` | `#ff8a73` |
+
+A test (`paint::tests::colours`) keeps text at 7:1, quiet text at 4.5:1 and red at 3:1 on every surface.
+
+- **Red means now:** the field being edited, a page on its way, a warning, a saved page. Never decoration.
+- **A private window is oxblood in both themes**, so it is never taken for a normal one.
+- **Type:** Segoe UI 14 for everything, 12 for quiet facts, 26 semibold for a page's one heading.
+- **Icons:** Segoe Fluent Icons, the ones Windows itself uses. Nothing else.
+- **Corners** are square. Lines are 1 px. No shadows, blur, gradients or animation: progress moves in the steps the engine really reports.
+- **The memory figure** in the bar is the product's signature: it is always there, always true, and opens the page that explains it.
+- **The start page is drawn by the window itself**, so a new tab starts no web process.
+- **Words:** a control names its action; a problem says what happened and what to do.

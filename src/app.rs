@@ -36,7 +36,7 @@ pub fn app() -> &'static App {
 }
 
 /// Work that must wait until the engine's or the system's callback has returned.
-pub enum Later { Do(Cmd), Close(u32), EngineGone }
+pub enum Later { Do(Cmd), Close(u32), EngineGone, Import, Export }
 
 const WM_LATER: u32 = WM_APP + 1;
 const SAVE: usize = 1;
@@ -56,6 +56,10 @@ struct Tab {
     back: bool,
     forward: bool,
     progress: u8,
+    /// Typed in the bar and not arrived yet; `page` stays what is really on screen.
+    pending: Option<String>,
+    /// Made by us and still on the blank page every tab begins with.
+    fresh: bool,
     hidden: Option<Instant>,
 }
 
@@ -81,6 +85,9 @@ pub struct App {
     down: Cell<Hit>,
     dragged: Cell<bool>,
     editing: Cell<bool>,
+    /// Another program is in front.
+    away: Cell<bool>,
+    revived: Cell<Option<Instant>>,
     full: Cell<bool>,
     placed: Cell<WINDOWPLACEMENT>,
     memory: RefCell<String>,
@@ -115,10 +122,16 @@ pub fn run(args: Args) -> Result<()> {
             PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into())).join("HASTE Browser")
         });
         let store = Store::open(base.join("profili").join(&args.profile)).map_err(|e| Error::new(E_FAIL, format!("La cartella dei dati non si apre: {e}")))?;
-        // Only the first window of a profile owns its session.
-        let lock: String = store.dir.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-        let _owner = CreateMutexW(None, false, &HSTRING::from(format!("Local\\haste-{}", lock.to_lowercase())))?;
-        let first = GetLastError() != ERROR_ALREADY_EXISTS && !args.private;
+        // Only the first normal window of a profile owns its session, until it closes.
+        let first = !args.private && {
+            let lock: String = store.dir.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+            let owner = CreateMutexW(None, false, &HSTRING::from(format!("Local\\haste-{}", lock.to_lowercase())))?;
+            let free = GetLastError() != ERROR_ALREADY_EXISTS;
+            if !free {
+                let _ = CloseHandle(owner);
+            }
+            free
+        };
 
         let module: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
@@ -142,13 +155,13 @@ pub fn run(args: Args) -> Result<()> {
         let settings: Settings = store.load("impostazioni.json");
         let bookmarks: Vec<Page> = store.load("preferiti.json");
         let session: Session = if first { store.load("sessione.json") } else { Session::default() };
-        let theme = paint::theme(args.private);
+        let theme = paint::theme(args.private, settings.look);
         let a: &'static App = Box::leak(Box::new(App {
             hwnd, edit, tip, first, store,
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), dragged: Cell::new(false), editing: Cell::new(false), full: Cell::new(false), placed: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), later: Default::default(),
             words: Default::default(), args,
         }));
@@ -246,6 +259,16 @@ impl App {
         self.tabs.borrow().get(self.active.get()).map_or(String::new(), |t| t.page.url.clone())
     }
 
+    /// The start page is showing.
+    fn blank(&self) -> bool {
+        self.tabs.borrow().get(self.active.get()).is_some_and(|t| t.page.url.is_empty() && t.engine.is_none() && !t.opening)
+    }
+
+    /// What belongs in the bar: the address on its way, or the page's own.
+    fn shown(&self) -> String {
+        self.tabs.borrow().get(self.active.get()).map_or(String::new(), |t| t.pending.clone().unwrap_or_else(|| t.page.url.clone()))
+    }
+
     pub fn later(&self, what: Later) {
         self.later.borrow_mut().push_back(what);
         let _ = unsafe { PostMessageW(Some(self.hwnd), WM_LATER, WPARAM(0), LPARAM(0)) };
@@ -312,7 +335,8 @@ impl App {
         let Some((url, front)) = self.tab(id, |t| {
             t.opening = false;
             t.engine = Some((ctl.clone(), view.clone()));
-            t.page.url.clone()
+            // Typed while the tab was being made; a page's own window is already on its way.
+            t.pending.clone().or((!popup).then(|| t.page.url.clone()))
         }) else {
             // Closed while it was being made.
             let _ = unsafe { ctl.Close() };
@@ -324,7 +348,7 @@ impl App {
         }
         engine::show(&ctl, front && !self.minimised());
         self.arrange();
-        if !popup {
+        if let Some(url) = url {
             let _ = engine::navigate(&view, &url);
         }
         if front && !self.editing.get() {
@@ -333,10 +357,17 @@ impl App {
     }
 
     pub fn on_address(&self, id: u32, url: String) {
-        if url == "about:blank" {
-            return;
-        }
-        if let Some((_, true)) = self.tab(id, |t| t.page.url = url) {
+        let changed = self.tab(id, |t| {
+            if t.fresh && url == "about:blank" {
+                return;
+            }
+            t.fresh = false;
+            t.pending = None;
+            if t.page.url != url {
+                t.page = Page { url, title: std::mem::take(&mut t.page.title), at: 0 };
+            }
+        });
+        if let Some((_, true)) = changed {
             self.show_address();
         }
         self.save_soon();
@@ -432,7 +463,7 @@ impl App {
         let needed = self.tab(id, |t| {
             let needed = t.engine.is_none() && !t.opening && !t.page.url.is_empty();
             if needed {
-                (t.opening, t.progress) = (true, 1);
+                (t.opening, t.fresh, t.progress) = (true, true, 1);
             }
             needed
         });
@@ -461,6 +492,7 @@ impl App {
         };
         if blank {
             self.fill_start();
+            self.full_screen(false);
         }
         // The new page shows before the old one goes, so nothing flashes between them.
         self.arrange();
@@ -529,8 +561,12 @@ impl App {
         let id = self.current();
         let view = self.view();
         self.tab(id, |t| {
-            t.page = Page { url: url.into(), ..Default::default() };
-            t.icon = None;
+            if view.is_some() || t.opening {
+                t.pending = Some(url.into());
+            } else {
+                t.page = Page { url: url.into(), ..Default::default() };
+                t.icon = None;
+            }
         });
         self.editing.set(false);
         self.show_address();
@@ -599,11 +635,24 @@ impl App {
     }
 
     fn engine_gone(&self) {
-        *self.env.borrow_mut() = None;
-        for t in self.tabs.borrow_mut().iter_mut() {
-            (t.engine, t.opening, t.asleep, t.audio, t.progress) = (None, false, false, false, 0);
+        // Every open tab reports it; the first one is enough.
+        if self.env.borrow_mut().take().is_none() {
+            return;
         }
-        self.notice("Il motore web si è chiuso: ricarico le schede.");
+        let dead: Vec<_> = self.tabs.borrow_mut().iter_mut().filter_map(|t| {
+            (t.opening, t.asleep, t.audio, t.progress, t.pending) = (false, false, false, 0, None);
+            t.engine.take()
+        }).collect();
+        drop(dead);
+        let again = self.revived.replace(Some(Instant::now())).is_some_and(|t| t.elapsed().as_secs() < 20);
+        if again {
+            return self.notice("Il motore web continua a chiudersi. Premi Ricarica per riprovare.");
+        }
+        self.notice("Il motore web si è chiuso: ricarico la scheda.");
+        self.start_engine();
+    }
+
+    fn start_engine(&self) {
         if let Some(base) = self.store.dir.ancestors().nth(2) {
             if let Err(e) = engine::start(&base.join("motore")) {
                 self.notice(&format!("Il motore web non riparte: {}", e.message()));
@@ -641,6 +690,8 @@ impl App {
             }
             Cmd::Back => self.with(|v| unsafe { v.GoBack() }),
             Cmd::Forward => self.with(|v| unsafe { v.GoForward() }),
+            Cmd::Reload if self.env().is_none() => self.start_engine(),
+            Cmd::Reload if self.view().is_none() => self.wake(self.current()),
             Cmd::Reload => self.with(|v| unsafe { v.Reload() }),
             Cmd::Stop => self.with(|v| unsafe { v.Stop() }),
             Cmd::HardReload => if let Some(v) = self.view() { engine::hard_reload(&v) },
@@ -693,10 +744,11 @@ impl App {
         if page.url.is_empty() || page.url.starts_with("haste://") {
             return;
         }
+        // What the star shows decides, even if another window has changed the list since.
+        let there = self.bookmarks.borrow().iter().any(|p| p.url == page.url);
         self.change_bookmarks(|list| {
-            let before = list.len();
             list.retain(|p| p.url != page.url);
-            if list.len() == before {
+            if !there {
                 list.push(Page { at: store::now(), ..page });
             }
         });
@@ -705,7 +757,10 @@ impl App {
 
     fn change_bookmarks(&self, f: impl FnOnce(&mut Vec<Page>)) {
         // Another window may have changed the file since.
-        let mut list: Vec<Page> = self.store.load("preferiti.json");
+        let mut list: Vec<Page> = match self.store.read("preferiti.json") {
+            Ok(list) => list,
+            Err(e) => return self.keep(Err(e)),
+        };
         f(&mut list);
         let done = self.store.save("preferiti.json", &list);
         *self.bookmarks.borrow_mut() = list;
@@ -763,18 +818,21 @@ impl App {
         match get("a").as_str() {
             "set" => self.set(&get("k"), &v),
             "forget" => {
-                let mut list = self.store.history();
-                list.retain(|p| p.url != v);
-                self.keep(self.store.write_history(&list));
+                self.keep(self.store.read_history().and_then(|mut list| {
+                    list.retain(|p| p.url != v);
+                    self.store.write_history(&list)
+                }));
             }
             "clear-history" => {
                 self.keep(self.store.write_history(&[]));
+                self.with(engine::clear_history);
                 self.with(|v| unsafe { v.Reload() });
             }
             "clear-data" => self.with(engine::clear_data),
             "unstar" => self.change_bookmarks(|l| l.retain(|p| p.url != v)),
-            "import" => self.import(),
-            "export" => self.export(),
+            // The engine stands still while its callback has a dialog open.
+            "import" => self.later(Later::Import),
+            "export" => self.later(Later::Export),
             "sleep-others" => {
                 self.rest_tabs(true);
                 self.notice("Le altre schede si stanno sospendendo; quelle con audio restano attive.");
@@ -792,6 +850,13 @@ impl App {
 
     fn set(&self, key: &str, value: &str) {
         let on = value == "true";
+        if !self.args.private {
+            // Another window may have changed something else.
+            match self.store.read("impostazioni.json") {
+                Ok(s) => *self.settings.borrow_mut() = s,
+                Err(e) => return self.keep(Err(e)),
+            }
+        }
         {
             let mut s = self.settings.borrow_mut();
             match key {
@@ -802,6 +867,7 @@ impl App {
                 "block_ads" => s.block_ads = on,
                 "tracking" => s.tracking = value.parse().unwrap_or(s.tracking).clamp(0, 3),
                 "passwords" => s.passwords = on,
+                "look" => s.look = value.parse().unwrap_or(s.look).clamp(0, 2),
                 _ => return,
             }
         }
@@ -811,6 +877,9 @@ impl App {
         }
         if let Some(v) = self.view() {
             let _ = engine::apply(&v, &s);
+        }
+        if key == "look" {
+            self.dress();
         }
     }
 
@@ -880,6 +949,21 @@ impl App {
         }
     }
 
+    /// Takes the theme again, after Windows or the settings changed it.
+    fn dress(&self) {
+        let look = self.settings.borrow().look;
+        let t = paint::theme(self.args.private, look);
+        if t.dark == self.theme.replace(t).dark {
+            return;
+        }
+        unsafe {
+            let _ = DeleteObject(self.field.replace(CreateSolidBrush(t.field)).into());
+            self.frame();
+            let _ = InvalidateRect(Some(self.edit), None, true);
+        }
+        self.redraw();
+    }
+
     /// Puts every part where it belongs for the size the window has now.
     fn arrange(&self) {
         let mut r = RECT::default();
@@ -917,7 +1001,7 @@ impl App {
         if self.editing.get() {
             return;
         }
-        let url = self.url();
+        let url = self.shown();
         let _ = unsafe { SetWindowTextW(self.edit, &HSTRING::from(rules::pretty(&url))) };
         self.redraw();
     }
@@ -967,7 +1051,7 @@ impl App {
                 layout: &layout, theme: self.theme.get(), fonts: &self.fonts.borrow(),
                 tabs: tabs.iter().map(|t| TabLook { title: paint::title(&t.page.title, &t.page.url), icon: t.icon.as_ref(), resting: t.asleep || t.engine.is_none() && !t.opening && !t.page.url.is_empty(), audio: t.audio, muted: t.muted }).collect(),
                 active: self.active.get(), hover: self.hover.get(), down: self.down.get(),
-                back: t.back, forward: t.forward, progress: t.progress, url: &t.page.url,
+                back: t.back, forward: t.forward, progress: t.progress, url: t.pending.as_deref().unwrap_or(&t.page.url), pending: t.pending.is_some(),
                 warn: self.bad.borrow().contains(rules::host(&t.page.url)),
                 starred: self.bookmarks.borrow().iter().any(|p| p.url == t.page.url),
                 editing: self.editing.get(), memory: &self.memory.borrow(), notice: &self.notice.borrow(),
@@ -1084,7 +1168,7 @@ impl App {
         if self.editing.replace(true) {
             return;
         }
-        let url = self.url();
+        let url = self.shown();
         if !self.args.private {
             let mut words: Vec<String> = self.bookmarks.borrow().iter().map(|p| rules::pretty(&p.url).into()).collect();
             let mut have: HashSet<String> = words.iter().cloned().collect();
@@ -1099,7 +1183,7 @@ impl App {
     }
 
     fn enter(&self) {
-        let mut text = [0u16; 8192];
+        let mut text = vec![0u16; unsafe { GetWindowTextLengthW(self.edit) } as usize + 1];
         let n = unsafe { GetWindowTextW(self.edit, &mut text) } as usize;
         if let Some(url) = self.resolve(&String::from_utf16_lossy(&text[..n])) {
             self.go(&url);
@@ -1212,6 +1296,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 a.save_soon();
             }
             WM_ACTIVATE => {
+                a.away.set(w.0 & 0xffff == 0);
                 a.redraw();
                 return DefWindowProcW(h, m, w, l);
             }
@@ -1264,7 +1349,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEMOVE => {
                 let hit = a.hit(l);
                 if let (Hit::Tab(from), Hit::Tab(to)) = (a.down.get(), hit) {
-                    if from != to && w.0 & 1 != 0 {
+                    if from != to && from == a.active.get() && w.0 & 1 != 0 {
                         a.tabs.borrow_mut().swap(from, to);
                         a.active.set(to);
                         a.down.set(Hit::Tab(to));
@@ -1305,7 +1390,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 if l.0 == a.edit.0 as isize {
                     if code == EN_SETFOCUS {
                         a.start_editing();
-                    } else if code == EN_KILLFOCUS && a.editing.replace(false) {
+                    } else if code == EN_KILLFOCUS && !a.away.get() && a.editing.replace(false) {
                         a.show_address();
                     }
                 } else if let Some((cmd, name)) = MENU.get(id.wrapping_sub(MENU_ID)) {
@@ -1347,18 +1432,13 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                         }
                     }
                     Some(Later::EngineGone) => a.engine_gone(),
+                    Some(Later::Import) => a.import(),
+                    Some(Later::Export) => a.export(),
                     None => {}
                 }
             }
             WM_SETTINGCHANGE => {
-                let t = paint::theme(a.args.private);
-                if t.dark != a.theme.get().dark {
-                    a.theme.set(t);
-                    let _ = DeleteObject(a.field.replace(CreateSolidBrush(t.field)).into());
-                    a.frame();
-                    let _ = InvalidateRect(Some(a.edit), None, true);
-                    a.redraw();
-                }
+                a.dress();
             }
             WM_DPICHANGED => {
                 let fonts = Fonts::new((w.0 & 0xffff) as i32);
@@ -1369,8 +1449,10 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 a.arrange();
             }
             WM_SETFOCUS => {
-                // Coming back to the window means coming back to the page.
-                if let Some(c) = a.controller() {
+                // Coming back to the window means coming back to the page, or to what was being typed.
+                if a.editing.get() || a.blank() {
+                    let _ = SetFocus(Some(a.edit));
+                } else if let Some(c) = a.controller() {
                     let _ = c.MoveFocus(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                 }
             }

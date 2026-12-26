@@ -20,6 +20,8 @@ pub struct Settings {
     pub tracking: i32,
     pub passwords: bool,
     pub history: bool,
+    /// 0 follows Windows, 1 light, 2 dark: the engine's own numbers.
+    pub look: i32,
 }
 
 impl Default for Settings {
@@ -32,6 +34,7 @@ impl Default for Settings {
             tracking: 2,
             passwords: false,
             history: true,
+            look: 0,
         }
     }
 }
@@ -79,13 +82,18 @@ impl Store {
     }
 
     pub fn load<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        self.read(name).unwrap_or_default()
+    }
+
+    /// Fails when the file is there but cannot be read now: whoever writes it back must stop.
+    pub fn read<T: DeserializeOwned + Default>(&self, name: &str) -> io::Result<T> {
         let path = self.dir.join(name);
-        let Ok(text) = fs::read(&path) else { return T::default() };
-        serde_json::from_slice(&text).unwrap_or_else(|_| {
-            // Keep a file we cannot read: the next save would replace it.
+        let Some(text) = bytes(&path)? else { return Ok(T::default()) };
+        Ok(serde_json::from_slice(&text).unwrap_or_else(|_| {
+            // Keep a file that makes no sense: the next save would replace it.
             let _ = fs::rename(&path, path.with_extension("bad"));
             T::default()
-        })
+        }))
     }
 
     pub fn save<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
@@ -101,7 +109,11 @@ impl Store {
 
     /// Newest first, each address once.
     pub fn history(&self) -> Vec<Page> {
-        let text = fs::read(self.dir.join("history.jsonl")).unwrap_or_default();
+        self.read_history().unwrap_or_default()
+    }
+
+    pub fn read_history(&self) -> io::Result<Vec<Page>> {
+        let text = bytes(&self.dir.join("history.jsonl"))?.unwrap_or_default();
         let lines: Vec<&[u8]> = text.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
         let mut seen = std::collections::HashSet::new();
         let list: Vec<Page> = lines
@@ -114,7 +126,7 @@ impl Store {
         if lines.len() > HISTORY_MAX * 2 {
             let _ = self.write_history(&list);
         }
-        list
+        Ok(list)
     }
 
     pub fn write_history(&self, newest_first: &[Page]) -> io::Result<()> {
@@ -124,6 +136,14 @@ impl Store {
             out.push(b'\n');
         }
         write_whole(&self.dir.join("history.jsonl"), &out)
+    }
+}
+
+fn bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -217,6 +237,17 @@ mod tests {
         fs::write(s.dir.join("settings.json"), "{ half").unwrap();
         assert_eq!(s.load::<Settings>("settings.json"), Settings::default());
         assert_eq!(fs::read_to_string(s.dir.join("settings.bad")).unwrap(), "{ half");
+        fs::remove_dir_all(s.dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_in_use_is_not_an_empty_one() {
+        let s = temp("busy");
+        // A folder in its place cannot be read as a file, like a file another program holds.
+        fs::create_dir(s.dir.join("preferiti.json")).unwrap();
+        fs::create_dir(s.dir.join("history.jsonl")).unwrap();
+        assert!(s.read::<Vec<Page>>("preferiti.json").is_err() && s.read_history().is_err());
+        assert!(s.read::<Vec<Page>>("missing.json").unwrap().is_empty());
         fs::remove_dir_all(s.dir).unwrap();
     }
 

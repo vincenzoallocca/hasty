@@ -13,6 +13,7 @@ const check = (name, ok, got = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${n
 
 const site = createServer((q, a) => {
   const html = (t, b) => { a.setHeader('content-type', 'text/html'); a.end(`<!DOCTYPE html><title>${t}</title>${b}`); };
+  if (q.url === '/bank') return html('banca', '<p>banca');
   if (q.url === '/two') return html('due', '<p>due<script>window.linked = !!window.opener</script>');
   if (q.url === '/file') { a.setHeader('content-disposition', 'attachment; filename=x.txt'); return a.end('x'); }
   html('uno', '<input id=t><p><a id=w href="/two" target=_blank rel=opener style="font-size:40px">apri</a>');
@@ -38,6 +39,8 @@ const stop = async p => { execFileSync('taskkill', ['/PID', String(p.pid)], { st
 const gone = () => until(async () => { try { await targets(); return false; } catch { return true; } }, 10000);
 const ads = `(async()=>{const r={};for(const [k,u] of [['ads','https://securepubads.g.doubleclick.net/tag/js/gpt.js'],['tracker','https://www.google-analytics.com/analytics.js']])
   r[k]=await new Promise(d=>{const s=document.createElement('script');s.src=u;s.onload=()=>d('loaded');s.onerror=()=>d('refused');document.head.append(s)});return r})()`;
+// Types in the address bar by message, without taking the keyboard.
+const type = (p, text) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Runtime.InteropServices;public class M{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string l);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,System.Text.StringBuilder l);}';$e=[M]::FindWindowEx((Get-Process -Id ${p.pid}).MainWindowHandle,[IntPtr]::Zero,'Edit',$null);${text === null ? '' : `[void][M]::SendMessage($e,0xC,[IntPtr]::Zero,'${text}');[void][M]::SendMessage($e,0x100,[IntPtr]13,$null);Start-Sleep -m 1500;`}$b=New-Object Text.StringBuilder 999;[void][M]::SendMessage($e,0xD,[IntPtr]999,$b);$b.ToString()`]).toString().trim();
 const saved = () => JSON.parse(readFileSync(join(data, 'profili/Principale/sessione.json')));
 const visits = () => { const f = join(data, 'profili/Principale/history.jsonl'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).length : 0; };
 
@@ -58,6 +61,21 @@ try {
   const two = await page(`${base}/two`); check('a clicked link opens a new tab', two);
   if (two) { const q = await talk(two); check('…still tied to the page that opened it', await q.run('window.linked')); await q.send('Runtime.evaluate', { expression: 'window.close()' }); q.close(); }
   check('a page that closes itself closes its tab', await until(async () => (await targets()).length === 1));
+  await p.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: data });
+  const shows = type(app, `${base}/file`);
+  check('a download leaves the page\'s own address in the bar', shows.endsWith('/file') && await until(() => type(app, null) === base), type(app, null));
+  const typed = readFileSync('src/engine.rs', 'utf8').match(/w!\("(\(\(\)=>\{try\{const plain.*)"\);/)[1];
+  check('an untouched page has no typed text', await p.run(typed) === 0);
+  await p.run(`{const a=document.createElement('textarea');a.id='c';document.body.append(a);a.value=a.defaultValue='commento'}`);
+  check('typed text is seen even when the page copies it to the default', await p.run(typed) === 1);
+  await p.run(`c.remove();{const h=document.createElement('div');h.id='h';document.body.append(h);h.attachShadow({mode:'open'}).innerHTML='<input value=x>'}`);
+  check('…and inside a component', await p.run(typed) === 1); await p.run('h.remove()');
+  await p.run(`document.querySelector('#w').onclick=e=>{e.preventDefault();const w=open('/bank');setTimeout(()=>{w.location='about:blank';setTimeout(()=>{w.document.body.innerHTML='<h1>falso</h1>';w.document.title='falso'},500)},900)}`);
+  for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 });
+  await wait(4000); const fake = type(app, null);
+  check('a page cannot write under another address', fake === 'about:blank' && !saved().tabs.some(t => t.url.endsWith('/bank')), [fake, saved().tabs]);
+  await p.run(`0`); for (const t of await targets()) if (t.url === 'about:blank') { const q = await talk(t); await q.send('Runtime.evaluate', { expression: 'window.close()' }); q.close(); }
+  await until(async () => (await targets()).length === 1);
   p.close(); await wait(1800);
   check('the session is saved', saved().tabs.length === 1 && saved().tabs[0].title === 'uno', saved());
 
