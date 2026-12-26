@@ -162,9 +162,9 @@ pub fn welcome(s: &Settings, found: &[Offer]) -> (String, String) {
         format!("<div class=\"acts\">{buttons}</div><p class=\"soft\">Vengono solo copiati: in {names} non cambia niente. Password, cookie e cronologia non vengono letti.</p>")
     };
     b += &engines(s);
-    b += "<h2>Che cosa cambia rispetto a prima</h2><p><b>Il numero nella barra</b> è la memoria che il browser sta usando. Un clic mostra da dove viene.</p><p><b>Le schede che non guardi</b> si fermano da sole e si ricaricano quando ci torni.</p><p><b>La pubblicità</b> delle grandi reti è bloccata. Se un sito non va, lo escludi dalle <a href=\"haste://impostazioni/\">Impostazioni</a>.</p>";
     // The button in evidence is the next thing to do.
-    b += &format!("<div class=\"acts\" style=\"margin-top:28px\"><button{} data-a=\"welcome-done\">Inizia a navigare</button><a href=\"haste://aiuto/\">Aiuto e scorciatoie</a></div>", if buttons.is_empty() { " class=\"main\"" } else { "" });
+    b += &format!("<div class=\"acts\"><button{} data-a=\"welcome-done\">Inizia a navigare</button><a href=\"haste://aiuto/\">Aiuto e scorciatoie</a></div>", if buttons.is_empty() { " class=\"main\"" } else { "" });
+    b += "<h2>Che cosa cambia rispetto a prima</h2><p><b>Il numero nella barra</b> è la memoria che il browser sta usando. Un clic mostra da dove viene.</p><p><b>Le schede che non guardi</b> si fermano da sole e si ricaricano quando ci torni.</p><p><b>La pubblicità</b> delle grandi reti è bloccata. Se un sito non va, lo escludi dalle <a href=\"haste://impostazioni/\">Impostazioni</a>.</p>";
     wrap("benvenuto", "Benvenuto", &b)
 }
 
@@ -231,7 +231,10 @@ fn finder(label: &str, none: &str) -> String {
     format!("<input type=\"search\" placeholder=\"{label}\" aria-label=\"{label}\" autofocus><p id=\"found\" class=\"soft found\" role=\"status\" data-none=\"{none}\"></p>")
 }
 
-pub fn history(list: &[Page], on: bool, private: bool) -> (String, String) {
+/// Rows the history shows at first: five times as many cost the page 17 MB more.
+pub const RECENT: usize = 1000;
+
+pub fn history(list: &[Page], most: usize, on: bool, private: bool) -> (String, String) {
     let mut b = String::new();
     if private {
         b += "<p>Questa è una finestra privata: le pagine che apri qui non vengono annotate.</p>";
@@ -242,8 +245,11 @@ pub fn history(list: &[Page], on: bool, private: bool) -> (String, String) {
     }
     if !list.is_empty() {
         b += &finder("Cerca nella cronologia", "Nessuna pagina con queste parole.");
+        if list.len() > most {
+            b += &format!("<p class=\"soft\">Qui ci sono le ultime {most} pagine, e la ricerca guarda solo tra queste. <a href=\"haste://cronologia/?tutte\">Mostra anche le {} più vecchie</a></p>", list.len() - most);
+        }
         b += "<div class=\"acts\"><button data-a=\"clear-history\" data-sure=\"Conferma: cancella tutta la cronologia\">Cancella tutta la cronologia</button></div><ul>";
-        for p in list {
+        for p in list.iter().take(most) {
             b += &format!("<li><span{}></span>{}{}</li>", if p.at > 0 { format!(" data-t=\"{}\"", p.at) } else { String::new() }, link(p), take_out(p, "forget", "dalla cronologia", "Tolta dalla cronologia."));
         }
         b += "</ul>";
@@ -301,7 +307,7 @@ mod tests {
         let hostile = Settings { allow: vec!["\"><img src=x onerror=alert(1)>".into()], ..Settings::default() };
         let list = std::slice::from_ref(&p);
         let usage = Usage { shell: 1, engine: Vec::new(), tabs: vec![(1, p.title.clone(), "In uso")], free: 1, total: 2 };
-        for (html, policy) in [history(list, true, false), bookmarks(list, &[("Chrome", 2)]), settings(&hostile, false), memory(&usage), welcome(&hostile, &[("Edge", 1)]), help()] {
+        for (html, policy) in [history(list, 9, true, false), bookmarks(list, &[("Chrome", 2)]), settings(&hostile, false), memory(&usage), welcome(&hostile, &[("Edge", 1)]), help()] {
             assert!(!html.contains("<img") && !html.contains("<script>alert") && !html.contains("\" onfocus="));
             let nonce = policy.split("nonce-").nth(1).unwrap().split('\'').next().unwrap();
             assert_eq!(html.matches("<script").count(), 1);
@@ -352,6 +358,15 @@ mod tests {
         let done = welcome(&Settings::default(), &[("Chrome", 0), ("Edge", 0)]).0;
         assert!(done.contains("Chrome e Edge") && !done.contains("import-from"));
         assert!(!bookmarks(&[], &[("Edge", 0)]).0.contains("import-from") && bookmarks(&[], &[("Edge", 12)]).0.contains("12 preferiti da Edge"));
+    }
+
+    #[test]
+    fn a_long_history_says_what_it_leaves_out() {
+        let list: Vec<Page> = (0..5).map(|i| Page { url: format!("https://a.it/{i}"), title: String::new(), at: 9 - i }).collect();
+        let (short, all) = (history(&list, 3, true, false).0, history(&list, 5, true, false).0);
+        assert!(short.matches("<li>").count() == 3 && short.contains("Mostra anche le 2 più vecchie"));
+        assert!(all.matches("<li>").count() == 5 && !all.contains("?tutte"));
+        assert!(history(&[], 3, false, false).0.contains("è spenta") && history(&[], 3, true, true).0.contains("finestra privata"));
     }
 
     #[test]

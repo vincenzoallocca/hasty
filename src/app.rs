@@ -899,7 +899,7 @@ impl App {
         let private = self.args.private;
         let bookmarks = || self.store.load::<Vec<Page>>("preferiti.json");
         let (html, policy) = match rules::host(url) {
-            "cronologia" => pages::history(&if private { Vec::new() } else { self.store.history() }, self.settings.borrow().history, private),
+            "cronologia" => pages::history(&if private { Vec::new() } else { self.store.history() }, if url.ends_with("?tutte") { usize::MAX } else { pages::RECENT }, self.settings.borrow().history, private),
             "preferiti" => {
                 let list = bookmarks();
                 pages::bookmarks(&list, &offers(&list))
