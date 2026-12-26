@@ -347,7 +347,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
     let safe = look.url.starts_with("https://") && !look.warn;
     let (glyph, c) = if look.editing || look.url.is_empty() { ("\u{e721}", t.soft) }
         else if safe { ("\u{e72e}", t.soft) }
-        else if look.warn || look.url.starts_with("http://") { ("\u{e7ba}", t.red) }
+        else if look.warn || look.url.starts_with("http://") && !matches!(rules::host(look.url), "localhost" | "127.0.0.1" | "::1") { ("\u{e7ba}", t.red) }
         else { ("\u{e7c3}", t.soft) };
     pen.glyph(glyph, Rect { x: field.x, y: field.y, w: p(34), h: field.h }, c);
 

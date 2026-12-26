@@ -89,7 +89,6 @@ pub struct App {
     bad: RefCell<HashSet<String>>,
     later: RefCell<VecDeque<Later>>,
     words: Arc<Mutex<Vec<String>>>,
-    shielded: Cell<bool>,
 }
 
 /// The menu, in order; an empty name is a line. The place in the list is the command's number.
@@ -151,7 +150,7 @@ pub fn run(args: Args) -> Result<()> {
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
             hover: Cell::new(Hit::None), down: Cell::new(Hit::None), dragged: Cell::new(false), editing: Cell::new(false), full: Cell::new(false), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), later: Default::default(),
-            words: Default::default(), shielded: Cell::new(false), args,
+            words: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
 
@@ -320,15 +319,8 @@ impl App {
             return;
         };
         let settings = self.settings.borrow().clone();
-        let done = engine::apply(&view, &settings);
-        if done.is_err() {
+        if engine::apply(&view, &settings).is_err() {
             self.notice("Questa versione di WebView2 è troppo vecchia: alcune protezioni non sono attive.");
-        }
-        if !self.shielded.replace(true) {
-            match shield::write(&self.store.dir) {
-                Ok(dir) => { let _ = engine::shield(&view, &dir, settings.block_ads); }
-                Err(e) => self.keep(Err(e)),
-            }
         }
         engine::show(&ctl, front && !self.minimised());
         self.arrange();
@@ -608,7 +600,6 @@ impl App {
 
     fn engine_gone(&self) {
         *self.env.borrow_mut() = None;
-        self.shielded.set(false);
         for t in self.tabs.borrow_mut().iter_mut() {
             (t.engine, t.opening, t.asleep, t.audio, t.progress) = (None, false, false, false, 0);
         }
@@ -733,6 +724,11 @@ impl App {
         *self.start.borrow_mut() = list;
     }
 
+    /// Whether a request made by tab `id` is refused. Opening an ad network's own site still works.
+    pub fn blocks(&self, id: u32, url: &str) -> bool {
+        self.settings.borrow().block_ads && shield::blocks(url) && self.tab(id, |t| !shield::blocks(&t.page.url)).is_some_and(|r| r.0)
+    }
+
     pub fn own_page(&self, url: &str) -> (String, String) {
         match rules::host(url) {
             "cronologia" => pages::history(&if self.args.private { Vec::new() } else { self.store.history() }),
@@ -815,9 +811,6 @@ impl App {
         }
         if let Some(v) = self.view() {
             let _ = engine::apply(&v, &s);
-            if key == "block_ads" {
-                let _ = engine::shield(&v, &self.store.dir.join("scudo"), s.block_ads);
-            }
         }
     }
 

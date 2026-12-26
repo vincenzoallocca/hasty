@@ -48,7 +48,6 @@ pub fn start(data: &Path) -> Result<()> {
         scheme.set_treat_as_secure(true);
         scheme.set_has_authority_component(true);
         options.set_scheme_registrations(vec![Some(scheme.into())]);
-        options.set_are_browser_extensions_enabled(true);
         let options: ICoreWebView2EnvironmentOptions = options.into();
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),
@@ -166,13 +165,27 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             Ok(())
         })), &mut t)?;
         view.AddWebResourceRequestedFilter(w!("haste://*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)?;
+        if let Ok(v) = view.cast::<ICoreWebView2_22>() {
+            for f in crate::shield::filters() {
+                v.AddWebResourceRequestedFilterWithRequestSourceKinds(&HSTRING::from(f), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?;
+            }
+        }
         view.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             if let (Some(a), Some(env)) = (args, app().env()) {
                 let url = text(|p| a.Request().and_then(|r| r.Uri(p)));
-                let (html, policy) = app().own_page(&url);
-                let body = SHCreateMemStream(Some(html.as_bytes()));
-                let headers = format!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {policy}");
-                a.SetResponse(&env.CreateWebResourceResponse(body.as_ref(), 200, w!("OK"), &HSTRING::from(headers))?)?;
+                if url.starts_with("haste://") {
+                    let (html, policy) = app().own_page(&url);
+                    let body = SHCreateMemStream(Some(html.as_bytes()));
+                    let headers = format!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {policy}");
+                    a.SetResponse(&env.CreateWebResourceResponse(body.as_ref(), 200, w!("OK"), &HSTRING::from(headers))?)?;
+                    return Ok(());
+                }
+                let mut what = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                a.ResourceContext(&mut what)?;
+                // Sponsored links pass through these hosts: a page somebody opened is let through.
+                if what != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && app().blocks(id, &url) {
+                    a.SetResponse(&env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?)?;
+                }
             }
             Ok(())
         })), &mut t)?;
@@ -237,39 +250,6 @@ pub fn apply(view: &View, s: &crate::store::Settings) -> Result<()> {
         p.cast::<ICoreWebView2Profile3>()?
             .SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL(s.tracking.clamp(0, 3)))?;
         p.cast::<ICoreWebView2Profile6>()?.SetIsPasswordAutosaveEnabled(s.passwords)
-    }
-}
-
-/// Adds the shield to the profile, or turns it on or off when it is already there.
-pub fn shield(view: &View, dir: &Path, on: bool) -> Result<()> {
-    let dir = HSTRING::from(dir);
-    unsafe {
-        let p: ICoreWebView2Profile7 = view.cast::<ICoreWebView2_13>()?.Profile()?.cast()?;
-        let profile = p.clone();
-        p.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |done, list| {
-            done?;
-            let Some(list) = list else { return Ok(()) };
-            let mut n = 0;
-            list.Count(&mut n)?;
-            let enable = |x: &ICoreWebView2BrowserExtension, on: bool| {
-                x.Enable(on, &BrowserExtensionEnableCompletedHandler::create(Box::new(|_| Ok(()))))
-            };
-            for i in 0..n {
-                let x = list.GetValueAtIndex(i)?;
-                if text(|p| x.Name(p)) == crate::shield::NAME {
-                    return if flag(|b| x.IsEnabled(b)) == on { Ok(()) } else { enable(&x, on) };
-                }
-            }
-            if on {
-                profile.AddBrowserExtension(&dir, &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(|done, _| {
-                    if let Err(e) = done {
-                        app().notice(&format!("Il blocco pubblicità non è partito: {}", e.message()));
-                    }
-                    Ok(())
-                })))?;
-            }
-            Ok(())
-        })))
     }
 }
 

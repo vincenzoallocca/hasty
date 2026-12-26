@@ -1,12 +1,8 @@
-//! Ad and tracker blocking. The rules are handed to the engine as a declarative extension, so
-//! it matches them itself: no request waits for this process.
+//! Ad and tracker blocking. The engine is given these hosts as filters and matches them itself:
+//! only a request it is going to refuse ever comes back to this process.
 //!
 //! shortcut: a short hand-made list of the big ad networks, not EasyList; when it is not
-//! enough, convert a full list to the same rule format.
-
-use std::{fs, io, path::{Path, PathBuf}};
-
-pub const NAME: &str = "HASTE Scudo";
+//! enough, read a full list and match it in `blocks`.
 
 const HOSTS: &[&str] = &[
     // Ads
@@ -31,46 +27,34 @@ const HOSTS: &[&str] = &[
     "sitescout.com", "tapad.com", "tremorhub.com", "zemanta.com", "zeotap.com", "webtrekk.net",
 ];
 
-/// Writes the extension into `dir` when it is missing or from another version.
-pub fn write(dir: &Path) -> io::Result<PathBuf> {
-    let dir = dir.join("scudo");
-    let manifest = serde_json::json!({
-        "manifest_version": 3, "name": NAME, "version": env!("CARGO_PKG_VERSION"),
-        "permissions": ["declarativeNetRequest"],
-        "declarative_net_request": { "rule_resources": [{ "id": "hosts", "enabled": true, "path": "rules.json" }] },
-    })
-    .to_string();
-    let rules = rules().to_string();
-    for (name, text) in [("rules.json", rules), ("manifest.json", manifest)] {
-        let path = dir.join(name);
-        if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-            fs::create_dir_all(&dir)?;
-            crate::store::write_whole(&path, text.as_bytes())?;
-        }
-    }
-    Ok(dir)
+/// One filter per host, covering its subdomains too.
+pub fn filters() -> impl Iterator<Item = String> {
+    HOSTS.iter().flat_map(|h| [format!("*://{h}/*"), format!("*://*.{h}/*")])
 }
 
-fn rules() -> serde_json::Value {
-    serde_json::json!([{
-        "id": 1, "priority": 1, "action": { "type": "block" },
-        "condition": {
-            "requestDomains": HOSTS,
-            // Opening one of these sites on purpose still works.
-            "domainType": "thirdParty",
-            "resourceTypes": ["sub_frame", "script", "image", "xmlhttprequest", "ping", "media", "font", "stylesheet", "websocket", "other"],
-        },
-    }])
+/// Whether `url` belongs to one of the hosts; the filters alone could match text in a query.
+pub fn blocks(url: &str) -> bool {
+    let host = crate::rules::host(url);
+    HOSTS.iter().any(|h| host.strip_suffix(h).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn hosts_are_plain_and_listed_once() {
         let mut seen = std::collections::HashSet::new();
-        for h in super::HOSTS {
+        for h in HOSTS {
             assert!(h.contains('.') && h.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b)), "{h}");
             assert!(seen.insert(h), "{h} is there twice");
         }
+    }
+
+    #[test]
+    fn only_the_host_counts() {
+        assert!(blocks("https://doubleclick.net/x") && blocks("https://a.b.doubleclick.net:443/x"));
+        assert!(!blocks("https://notdoubleclick.net/") && !blocks("https://haste.it/?u=https://a.doubleclick.net/"));
+        assert!(!blocks("https://doubleclick.net.haste.it/") && !blocks("https://haste.it@x.it/"));
     }
 }
