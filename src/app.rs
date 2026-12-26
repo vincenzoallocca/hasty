@@ -29,6 +29,10 @@ use windows::{
     },
 };
 
+/// Inside `app` because it reads the window's own state.
+#[path = "a11y.rs"]
+mod a11y;
+
 thread_local!(static APP: OnceCell<&'static App> = const { OnceCell::new() });
 
 pub fn app() -> &'static App {
@@ -36,7 +40,7 @@ pub fn app() -> &'static App {
 }
 
 /// Work that must wait until the engine's or the system's callback has returned.
-pub enum Later { Do(Cmd), Close(u32), EngineGone, Import, Export }
+pub enum Later { Do(Cmd), Close(u32), EngineGone, Import, Export, Press(a11y::Node), Focus(a11y::Node) }
 
 const WM_LATER: u32 = WM_APP + 1;
 const SAVE: usize = 1;
@@ -67,6 +71,12 @@ struct Tab {
     hidden: Option<Instant>,
 }
 
+impl Tab {
+    fn resting(&self) -> bool {
+        self.asleep || self.engine.is_none() && !self.opening && !self.page.url.is_empty()
+    }
+}
+
 pub struct App {
     hwnd: HWND,
     edit: HWND,
@@ -87,6 +97,10 @@ pub struct App {
     field: Cell<HBRUSH>,
     hover: Cell<Hit>,
     down: Cell<Hit>,
+    /// The part drawn by hand that has the keyboard, if one has.
+    ring: Cell<Hit>,
+    /// Windows' own setting for larger text, in hundredths.
+    text: Cell<i32>,
     dragged: Cell<bool>,
     editing: Cell<bool>,
     /// Another program is in front.
@@ -154,9 +168,9 @@ pub fn run(args: Args) -> Result<()> {
         };
         RegisterClassExW(&class);
         let hwnd = CreateWindowExW(Default::default(), class.lpszClassName, w!("HASTE Browser"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(module), None)?;
-        let scale = GetDpiForWindow(hwnd) as i32;
+        let text = paint::text_size();
+        let scale = GetDpiForWindow(hwnd) as i32 * text / 100;
         let edit = CreateWindowExW(Default::default(), w!("EDIT"), None, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, Some(hwnd), Some(HMENU(1 as _)), Some(module), None)?;
-        SendMessageW(edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Cerca o scrivi un indirizzo").as_ptr() as isize)));
         let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WS_POPUP | WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), 0, 0, 0, 0, Some(hwnd), None, Some(module), None)?;
 
         let settings: Settings = store.load("impostazioni.json");
@@ -168,7 +182,7 @@ pub fn run(args: Args) -> Result<()> {
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), placed: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), later: Default::default(),
             known: Default::default(), words: Default::default(), drop: Default::default(), args,
         }));
@@ -217,6 +231,9 @@ pub fn run(args: Args) -> Result<()> {
             if (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) && (m.hwnd == hwnd || m.hwnd == edit) {
                 if let Some(cmd) = engine::keys(m.wParam.0 as u32) {
                     a.run(cmd);
+                    continue;
+                }
+                if a.key(&m) {
                     continue;
                 }
             }
@@ -760,6 +777,8 @@ impl App {
                 self.redraw();
             },
             Cmd::Quit => { let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }; }
+            Cmd::Menu => self.menu_by_key(),
+            Cmd::Area(back) => self.area(back),
             Cmd::Find => {}
         }
     }
@@ -976,8 +995,12 @@ impl App {
 
     // ---- The window ----
 
-    fn scale(&self) -> i32 {
+    fn dpi(&self) -> i32 {
         unsafe { GetDpiForWindow(self.hwnd) as i32 }
+    }
+    /// Larger text makes everything larger with it, so nothing is ever cut.
+    fn scale(&self) -> i32 {
+        self.dpi() * self.text.get() / 100
     }
     fn minimised(&self) -> bool {
         unsafe { IsIconic(self.hwnd).as_bool() }
@@ -996,8 +1019,11 @@ impl App {
     /// Takes the theme again, after Windows or the settings changed it.
     fn dress(&self) {
         let look = self.settings.borrow().look;
+        if self.text.replace(paint::text_size()) != self.text.get() {
+            self.resize_text();
+        }
         let t = paint::theme(self.args.private, look);
-        if t.dark == self.theme.replace(t).dark {
+        if t == self.theme.replace(t) {
             return;
         }
         unsafe {
@@ -1006,6 +1032,13 @@ impl App {
             let _ = InvalidateRect(Some(self.edit), None, true);
         }
         self.redraw();
+    }
+
+    fn resize_text(&self) {
+        let fonts = Fonts::new(self.scale());
+        unsafe { SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(fonts.text.0 as usize)), None) };
+        *self.fonts.borrow_mut() = fonts;
+        self.arrange();
     }
 
     /// Puts every part where it belongs for the size the window has now.
@@ -1036,7 +1069,9 @@ impl App {
         let name = {
             let tabs = self.tabs.borrow();
             let Some(t) = tabs.get(self.active.get()) else { return };
-            format!("{} - HASTE Browser", paint::title(&t.page.title, &t.page.url))
+            // The colour that sets a private window apart says nothing to who cannot see it.
+            let kind = if self.args.private { " (finestra privata)" } else { "" };
+            format!("{} - HASTE Browser{kind}", paint::title(&t.page.title, &t.page.url))
         };
         let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) };
     }
@@ -1074,37 +1109,42 @@ impl App {
         self.arrange();
     }
 
+    /// What the window shows now. `f` must not call Windows or the engine back: the state is borrowed.
+    fn look<R>(&self, f: impl FnOnce(&Look) -> R) -> R {
+        let (layout, tabs) = (self.layout.borrow(), self.tabs.borrow());
+        let t = &tabs[self.active.get().min(tabs.len() - 1)];
+        let start: Option<Vec<(String, String)>> = (t.engine.is_none() && t.page.url.is_empty() && !t.opening)
+            .then(|| self.start.borrow().iter().map(|p| (paint::title(&p.title, &p.url).into(), rules::host(&p.url).into())).collect());
+        f(&Look {
+            layout: &layout, theme: self.theme.get(), fonts: &self.fonts.borrow(),
+            tabs: tabs.iter().map(|t| TabLook { id: t.id, title: paint::title(&t.page.title, &t.page.url), icon: t.icon.as_ref(), resting: t.resting(), audio: t.audio, muted: t.muted }).collect(),
+            active: self.active.get(), hover: self.hover.get(), down: self.down.get(), ring: self.ring.get(),
+            back: t.back, forward: t.forward, progress: t.progress, url: t.pending.as_deref().unwrap_or(&t.page.url), pending: t.pending.is_some() || t.fresh || t.failed || t.engine.is_none(),
+            warn: self.bad.borrow().contains(rules::host(&t.page.url)),
+            starred: self.bookmarks.borrow().iter().any(|p| p.url == t.page.url),
+            editing: self.editing.get(), memory: &self.memory.borrow(), notice: &self.notice.borrow(),
+            maximised: unsafe { IsZoomed(self.hwnd) }.as_bool(), focused: unsafe { GetActiveWindow() } == self.hwnd, private: self.args.private, start: start.as_deref(),
+        })
+    }
+
     fn paint(&self) {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(self.hwnd, &mut ps);
             let mut r = RECT::default();
             let _ = GetClientRect(self.hwnd, &mut r);
-            let layout = self.layout.borrow();
-            let tabs = self.tabs.borrow();
-            let t = &tabs[self.active.get().min(tabs.len() - 1)];
             // Under a page only the bar is drawn; the page covers the rest.
-            let height = if t.engine.is_some() { layout.chrome.min(r.bottom) } else { r.bottom };
-            if self.full.get() && t.engine.is_some() || height <= 0 || layout.width == 0 {
+            let page = self.controller().is_some();
+            let (width, chrome) = { let l = self.layout.borrow(); (l.width, l.chrome) };
+            let height = if page { chrome.min(r.bottom) } else { r.bottom };
+            if self.full.get() && page || height <= 0 || width == 0 {
                 let _ = EndPaint(self.hwnd, &ps);
                 return;
             }
-            let start: Option<Vec<(String, String)>> = (t.engine.is_none() && t.page.url.is_empty() && !t.opening)
-                .then(|| self.start.borrow().iter().map(|p| (paint::title(&p.title, &p.url).into(), rules::host(&p.url).into())).collect());
-            let look = Look {
-                layout: &layout, theme: self.theme.get(), fonts: &self.fonts.borrow(),
-                tabs: tabs.iter().map(|t| TabLook { title: paint::title(&t.page.title, &t.page.url), icon: t.icon.as_ref(), resting: t.asleep || t.engine.is_none() && !t.opening && !t.page.url.is_empty(), audio: t.audio, muted: t.muted }).collect(),
-                active: self.active.get(), hover: self.hover.get(), down: self.down.get(),
-                back: t.back, forward: t.forward, progress: t.progress, url: t.pending.as_deref().unwrap_or(&t.page.url), pending: t.pending.is_some() || t.fresh || t.failed || t.engine.is_none(),
-                warn: self.bad.borrow().contains(rules::host(&t.page.url)),
-                starred: self.bookmarks.borrow().iter().any(|p| p.url == t.page.url),
-                editing: self.editing.get(), memory: &self.memory.borrow(), notice: &self.notice.borrow(),
-                maximised: IsZoomed(self.hwnd).as_bool(), focused: GetActiveWindow() == self.hwnd, private: self.args.private, start: start.as_deref(),
-            };
             let back = CreateCompatibleDC(Some(dc));
             let sheet = CreateCompatibleBitmap(dc, r.right, height);
             let old = SelectObject(back, sheet.into());
-            paint::draw(back, height, &look);
+            self.look(|look| paint::draw(back, height, look));
             let _ = BitBlt(dc, 0, 0, r.right, height, Some(back), 0, 0, SRCCOPY);
             SelectObject(back, old);
             let _ = DeleteObject(sheet.into());
@@ -1137,7 +1177,14 @@ impl App {
             Hit::Star => self.run(Cmd::Star),
             Hit::Memory => self.run(Cmd::Memory),
             Hit::Menu => self.menu(),
-            Hit::CloseNotice => self.notice(""),
+            Hit::Lock | Hit::Field => self.run(Cmd::Address),
+            Hit::CloseNotice => {
+                self.notice("");
+                // Its cross had the keyboard, and is gone.
+                if self.ring.get() != Hit::None {
+                    self.leave();
+                }
+            }
             Hit::Item(i) => {
                 let url = self.start.borrow().get(i).map(|p| p.url.clone());
                 if let Some(url) = url {
@@ -1169,18 +1216,11 @@ impl App {
             Hit::Tab(i) => {
                 let tabs = self.tabs.borrow();
                 let Some(t) = tabs.get(i) else { return String::new() };
-                let state = if t.asleep { "\nSospesa" } else if t.engine.is_none() && !t.page.url.is_empty() { "\nSi carica quando la apri" } else { "" };
+                let state = if t.muted { "\nMuta" } else if t.audio { "\nAudio attivo" } else if t.asleep { "\nSospesa" } else if t.engine.is_none() && !t.page.url.is_empty() { "\nSi carica quando la apri" } else { "" };
                 format!("{}\n{}{state}", paint::title(&t.page.title, &t.page.url), rules::pretty(&t.page.url))
             }
-            Hit::CloseTab(_) => "Chiudi scheda (Ctrl+W)".into(),
-            Hit::Plus => "Nuova scheda (Ctrl+T)".into(),
-            Hit::Back => "Indietro (Alt+←)".into(),
-            Hit::Forward => "Avanti (Alt+→)".into(),
-            Hit::Reload => "Ricarica (Ctrl+R)".into(),
-            Hit::Star => "Aggiungi o togli dai preferiti (Ctrl+D)".into(),
-            Hit::Memory => "Memoria usata da finestra e motore".into(),
-            Hit::Menu => "Menu".into(),
-            _ => String::new(),
+            Hit::Item(i) => self.start.borrow().get(i).map_or(String::new(), |p| format!("{}\n{}", paint::title(&p.title, &p.url), rules::pretty(&p.url))),
+            h => self.look(|look| a11y::tip(h, look)),
         }
     }
 
@@ -1333,6 +1373,12 @@ extern "system" fn address(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: u
                 app().focus_page();
                 return LRESULT(0);
             }
+            WM_GETOBJECT => app().name_field(),
+            WM_PAINT if GetWindowTextLengthW(h) == 0 => {
+                let done = DefSubclassProc(h, m, w, l);
+                app().hint();
+                return done;
+            }
             // The beep of a single-line field.
             WM_CHAR if w.0 == 13 || w.0 == 27 => return LRESULT(0),
             WM_LBUTTONDOWN if GetFocus() != h => {
@@ -1349,7 +1395,16 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let Some(a) = APP.with(|a| a.get().copied()) else { return unsafe { DefWindowProcW(h, m, w, l) } };
     unsafe {
         match m {
-            WM_PAINT => a.paint(),
+            WM_PAINT => {
+                a.paint();
+                a.tell();
+            }
+            WM_GETOBJECT => return a.describe(h, w, l),
+            WM_CONTEXTMENU if l.0 == -1 => a.menu(),
+            WM_KILLFOCUS if IsChild(h, HWND(w.0 as _)).as_bool() => {
+                a.ring.set(Hit::None);
+                a.redraw();
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => {
                 if let Some(c) = a.controller() {
@@ -1380,7 +1435,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 let top = r.top;
                 DefWindowProcW(h, m, w, l);
-                r.top = top + if IsZoomed(h).as_bool() { edge(a.scale()) } else { 0 };
+                r.top = top + if IsZoomed(h).as_bool() { edge(a.dpi()) } else { 0 };
                 return LRESULT(0);
             }
             WM_NCHITTEST => {
@@ -1396,7 +1451,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     Hit::Min => HTMINBUTTON,
                     Hit::Max => HTMAXBUTTON,
                     Hit::Close => HTCLOSE,
-                    _ if p.y < edge(a.scale()) / 2 && !IsZoomed(h).as_bool() => HTTOP,
+                    _ if p.y < edge(a.dpi()) / 2 && !IsZoomed(h).as_bool() => HTTOP,
                     Hit::None if p.y < layout.strip => HTCAPTION,
                     _ => HTCLIENT,
                 };
@@ -1432,6 +1487,9 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => a.point(Hit::None),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let hit = a.hit(l);
+                if a.ring.get() != Hit::None {
+                    a.leave();
+                }
                 a.down.set(hit);
                 SetCapture(h);
                 match hit {
@@ -1460,6 +1518,8 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     if code == EN_SETFOCUS {
                         a.start_editing();
                     } else if code == EN_CHANGE && a.editing.get() {
+                        // The field draws only the new letter, and leaves the hint under it.
+                        let _ = InvalidateRect(Some(a.edit), None, true);
                         a.suggest();
                     } else if code == EN_KILLFOCUS && !a.away.get() && a.editing.replace(false) {
                         a.show_address();
@@ -1505,6 +1565,8 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     Some(Later::EngineGone) => a.engine_gone(),
                     Some(Later::Import) => a.import(),
                     Some(Later::Export) => a.export(),
+                    Some(Later::Press(node)) => a.press(node),
+                    Some(Later::Focus(node)) => a.focus(node),
                     None => {}
                 }
             }
@@ -1512,16 +1574,15 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 a.dress();
             }
             WM_DPICHANGED => {
-                let fonts = Fonts::new((w.0 & 0xffff) as i32);
-                SendMessageW(a.edit, WM_SETFONT, Some(WPARAM(fonts.text.0 as usize)), None);
-                *a.fonts.borrow_mut() = fonts;
                 let r = *(l.0 as *const RECT);
                 let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                a.arrange();
+                a.resize_text();
             }
             WM_SETFOCUS => {
                 // Coming back to the window means coming back to the page, or to what was being typed.
-                if a.editing.get() || a.blank() {
+                if a.ring.get() != Hit::None {
+                    a.redraw();
+                } else if a.editing.get() || a.blank() {
                     let _ = SetFocus(Some(a.edit));
                 } else if let Some(c) = a.controller() {
                     let _ = c.MoveFocus(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);

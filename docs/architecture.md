@@ -4,6 +4,7 @@
 main.rs    command line
 app.rs     the window, tabs, commands (one thread, one App)
 engine.rs  the only file that talks to WebView2
+a11y.rs    names, keyboard and UI Automation for what app.rs draws
 paint.rs   layout, hit testing, themes, GDI drawing
 rules.rs   pure decisions: address or search, shortcuts, when a tab rests
 store.rs   settings, bookmarks, history, session on disk
@@ -49,6 +50,12 @@ The cost of the choice: it is Chromium underneath, and its memory is the engine'
 ## Threads and callbacks
 
 Everything runs on the window's thread. Windows and the engine can call back in while being called, so no `RefCell` borrow is held across such a call. Work asked for inside an engine callback is queued (`Later`) and done after it returns, because the engine waits for its callbacks.
+
+## Keyboard and screen readers
+
+Tabs and buttons are drawn, not controls, so Windows knows nothing of them by itself. `a11y::parts` lists them, in reading order, from the same `Look` that `paint::draw` receives. The keyboard walks that list (F6, arrows, Tab) and UI Automation reads it, so what is seen, reached and read cannot drift apart.
+
+Each UI Automation object holds only which part it is and asks the window for the rest. They are not agile and declare `UseComThreading`, so calls arrive on the window's thread. Whatever a call asks to do is queued (`Later`) and done after it returns. Changes are told after painting, by comparing the list with the last one told, and only once somebody has asked for it.
 
 ## Threats
 
