@@ -2,7 +2,7 @@
 // It uses its own data folder and two local ports, and never takes the keyboard or mouse.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -44,6 +44,15 @@ const type = (p, text) => execFileSync('powershell', ['-NoProfile', '-Command', 
 const saved = () => JSON.parse(readFileSync(join(data, 'profili/Principale/sessione.json')));
 const visits = () => { const f = join(data, 'profili/Principale/history.jsonl'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).length : 0; };
 
+// A made-up Chrome beside the browser under test, so the real one's bookmarks are never read.
+process.env.LOCALAPPDATA = join(data, 'altri');
+const chrome = join(process.env.LOCALAPPDATA, 'Google/Chrome/User Data/Profile 1'), url = (name, url) => ({ type: 'url', name, url });
+mkdirSync(chrome, { recursive: true });
+writeFileSync(join(chrome, 'Bookmarks'), JSON.stringify({ roots: { bookmark_bar: { children: [url('Uno', `${base}/`),
+  url('<img src=x onerror="document.title=1">', 'https://ostile.example/"><script>document.title=1</script>'), { children: [url('copia', `${base}/`), url('no', 'javascript:alert(1)')] }] } } }));
+// Presses a key by message, without taking the keyboard.
+const press = (p, vk) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Runtime.InteropServices;public class K{[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);}';[void][K]::PostMessage((Get-Process -Id ${p.pid}).MainWindowHandle,0x100,[IntPtr]${vk},[IntPtr]1)`]);
+
 let app;
 try {
   const t0 = Date.now(); app = start(`${base}/`);
@@ -64,6 +73,8 @@ try {
   check('a site cannot read the browser\'s pages', await p.run(`fetch('haste://cronologia/').then(()=>'read',()=>'refused')`) === 'refused');
   await p.run(`chrome.webview.postMessage(JSON.stringify({a:'clear-history'}));chrome.webview.postMessage(JSON.stringify({a:'set',k:'restore',v:'false'}))`); await wait(400);
   check('a site cannot give the browser orders', visits() === 1 && !existsSync(join(data, 'profili/Principale/impostazioni.json')), visits());
+  await p.run(`for(const m of [{a:'import-from',v:'Chrome'},{a:'set',k:'allow',v:'127.0.0.1'},{a:'welcome-done'},{a:'undo'},{a:'downloads'}])chrome.webview.postMessage(JSON.stringify(m))`); await wait(400);
+  check('…nor bring in bookmarks or lift the blocks', !existsSync(join(data, 'profili/Principale/preferiti.json')) && !existsSync(join(data, 'profili/Principale/impostazioni.json')) && (await targets()).length === 1);
   const at = await p.run(`(()=>{const r=document.querySelector('#w').getBoundingClientRect();return [r.x+20,r.y+20]})()`);
   for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 });
   const two = await page(`${base}/two`); check('a clicked link opens a new tab', two);
@@ -104,6 +115,28 @@ try {
   check('a private window leaves no history', visits() === before && saved().tabs.length === 1);
   app = start('--private', `${base}/`); p = await talk(await page(base)); await wait(300);
   check('…and no cookies or storage', await p.run(`document.cookie+(localStorage.a??'')`) === ''); p.close(); await stop(app); await gone();
+
+  // A new profile: the welcome, another browser's bookmarks, undo, settings, help.
+  const fresh = join(data, 'nuovo'), mine = f => JSON.parse(readFileSync(join(fresh, 'profili/Principale', f)));
+  const click = what => p.run(`document.querySelector('${what}').click()`), go = async u => { await p.send('Page.navigate', { url: u }); await wait(700); };
+  app = start(`--data=${fresh}`); p = await talk(await page('haste://benvenuto/')); await wait(500);
+  const offer = await p.run(`document.querySelector('[data-a=import-from]').textContent`);
+  check('the first start offers another browser\'s bookmarks', offer === 'Porta qui 2 preferiti da Chrome', offer);
+  await click('[data-a=import-from]'); await until(() => mine('preferiti.json').length);
+  check('…and one click copies the web ones, once each', mine('preferiti.json').length === 2, mine('preferiti.json'));
+  await go('haste://preferiti/'); r = await p.run(`({title:document.title,images:document.images.length,name:document.querySelectorAll('li a')[1].textContent})`);
+  check('a hostile title stays text', r?.title === 'Preferiti' && r.images === 0 && r.name.startsWith('<img'), r);
+  await click('[data-a=unstar]'); const without = await until(() => mine('preferiti.json').length === 1); await click('#done button');
+  check('a bookmark taken out comes back in its place', without && await until(() => mine('preferiti.json')[0].title === 'Uno'), mine('preferiti.json'));
+  const set = async (k, v) => { await p.run(`{document.querySelector('#done').textContent='';const c=document.querySelector('#${k}');c.value='${v}';c.dispatchEvent(new Event('change',{bubbles:true}))}`); return (await until(() => p.run(`document.querySelector('#done').textContent`))) ?? ''; };
+  await go('haste://impostazioni/'); r = [await set('allow', 'parola'), await set('tracking', '0'), await set('allow', 'http://127.0.0.1/x, meteo.it')];
+  check('a setting answers when it is kept', r[0].startsWith('Qui non riconosco') && r[1].startsWith('Salvato') && r[2].includes('127.0.0.1, meteo.it') && mine('impostazioni.json').allow.length === 2, r);
+  await go(`${base}/`); r = await p.run(ads); check('an allowed site gets its ads', r?.ads === 'loaded', r);
+  await go('haste://benvenuto/'); press(app, 0x70);
+  check('F1 opens the help', await page('haste://aiuto/')); await click('[data-a=welcome-done]');
+  check('the welcome leaves when dismissed', await until(async () => !(await targets()).some(t => t.url === 'haste://benvenuto/'))); p.close(); await stop(app); await gone();
+  for (const f of ['preferiti.json', 'history.jsonl', 'sessione.json']) rmSync(join(fresh, 'profili/Principale', f), { force: true });
+  app = start(`--data=${fresh}`); check('…and does not come back', !(await page('haste://benvenuto/', 4000)) && app.exitCode === null); await stop(app); await gone();
 } catch (e) { check('the run', false, String(e)); }
 finally {
   if (app?.exitCode === null) app.kill();
