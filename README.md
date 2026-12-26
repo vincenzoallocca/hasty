@@ -26,10 +26,12 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\HASTE Browser`, ed eliminando 
 
 ## Cosa fa
 
-- Schede: riordino, clic centrale per chiudere, riapertura, sessione ripresa all'avvio.
-- Barra unica per indirizzi e ricerche, con suggerimenti da preferiti e cronologia.
+- Schede: riordino, clic centrale per chiudere, menu con il tasto destro, elenco (`Ctrl+Maiusc+A`), riapertura, sessione ripresa all'avvio. Un link aperto con `Ctrl` o con la rotella resta dietro.
+- Barra unica per indirizzi e ricerche, con suggerimenti da preferiti e cronologia; il tasto destro ha anche “Incolla e vai”.
 - Al primo avvio, una pagina breve porta qui con un clic i preferiti di Chrome o Edge: legge solo i loro file dei preferiti e non li modifica.
-- Preferiti (importa ed esporta il file HTML di qualsiasi browser), cronologia giorno per giorno, download, stampa, zoom, strumenti di sviluppo. Quello che togli da un elenco si può rimettere subito.
+- Preferiti (importa ed esporta il file HTML di qualsiasi browser), cronologia giorno per giorno, download, stampa, strumenti di sviluppo. Quello che togli da un elenco si può rimettere subito.
+- L'ingrandimento (`Ctrl` con `+`, `-` e `0`) viene ricordato per ogni sito.
+- Se chiudi durante un download, lo dice prima.
 - `F1` apre l'aiuto: le risposte alle domande più comuni e tutte le scorciatoie.
 - Finestre private: niente cronologia, cookie o dati su disco.
 - Blocco delle principali reti pubblicitarie e di tracciamento, anche nelle finestre private. Un sito che non funziona si esclude dalle Impostazioni.
@@ -40,11 +42,21 @@ Le scorciatoie sono quelle di Chrome ed Edge. `Maiusc+Esc` apre la pagina Memori
 
 Si usa tutto anche senza mouse: `F6` passa dalla pagina alle schede, alla barra e di nuovo alla pagina (`Maiusc+F6` al contrario), le frecce si muovono lì dentro, `Invio` o `Spazio` premono, `Esc` torna alla pagina, `F10` apre il menu. L'indirizzo è `Ctrl+L`. Schede e pulsanti hanno un nome per i lettori di schermo; la finestra segue i temi a contrasto e la dimensione del testo scelti in Windows.
 
-<!-- misure -->
+## Quanta memoria usa
+
+Una sola misura, il 26 dicembre 2026, su un PC con Windows 11 e 8 GB: memoria privata di tutti i processi, profili nuovi, le stesse quattro pagine (`tests\memory.ps1`).
+
+| | HASTE Browser | Chrome |
+|---|---|---|
+| Finestra vuota | 3 MB | 340 MB |
+| 4 pagine aperte | 400 MB | 397 MB |
+| Riaperto con le stesse 4 schede | 200 MB | non misurato |
+
+Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderne tre su quattro le ferma, ma da solo ha liberato appena 6 MB. L'EXE pesa 967 KB.
 
 ## Limiti
 
-- **Il motore è Chromium** (WebView2, aggiornato da Microsoft). La finestra pesa pochi megabyte, le pagine quanto altrove: il risparmio viene dalle schede sospese e non caricate.
+- **Il motore è Chromium** (WebView2, aggiornato da Microsoft). La finestra pesa pochi megabyte, le pagine quanto altrove: il risparmio viene dalle schede scaricate o non ancora caricate.
 - **Niente estensioni.** Il motore può caricarle, ma senza pulsanti né finestre, e le ignora nelle finestre private.
 - **La lista dei blocchi è breve** (circa cento reti), non è EasyList: qualche annuncio passa.
 - **Una scheda sospesa non riceve notifiche**; una scaricata perde la cronologia avanti/indietro.
@@ -52,7 +64,7 @@ Si usa tutto anche senza mouse: `F6` passa dalla pagina alle schede, alla barra 
 - **Il testo scritto** in componenti che il sito tiene chiusi (rari) non si vede: quella scheda potrebbe essere scaricata lo stesso.
 - **La sessione salvata** è quella della prima finestra; quelle aperte con Ctrl+N non vengono riprese.
 - **Le password** si possono salvare ma non rivedere né importare.
-- **I lettori di schermo** trovano nomi, stati e comandi di schede e pulsanti (provato con UI Automation), ma il campo dell'indirizzo non dice ancora il suo nome, e nessuno ha ancora usato la finestra ascoltandola.
+- **I lettori di schermo** trovano nomi, stati e comandi di schede e pulsanti e il nome del campo dell'indirizzo (provato con UI Automation); nessuno ha ancora usato la finestra ascoltandola.
 - Solo in italiano, solo Windows x64. L'EXE non è firmato.
 
 ## Prove

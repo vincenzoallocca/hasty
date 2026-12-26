@@ -16,6 +16,8 @@ function Say($what) {
   "{0,-7} {1,-26} processes={2,2}  window={3,5:N1} MB  engine={4,6:N1} MB  total={5,6:N1} MB  in RAM={6,6:N1} MB" -f $Kind, $what, @($all).Count, ($shell / 1MB), ($engine / 1MB), (($shell + $engine) / 1MB), ($ws / 1MB)
 }
 if ($Kind -eq "haste") {
+  # As on every day but the first, when a page of welcome opens.
+  $own = New-Item -ItemType Directory "$data\profili\Principale"; Set-Content "$own\impostazioni.json" '{"welcome":false}'
   $p = Start-Process $Exe "--data=$data" -PassThru; Start-Sleep 3; Say "empty window"
   $h = (Get-Process -Id $p.Id).MainWindowHandle; $e = [M]::FindWindowEx($h, [IntPtr]::Zero, "Edit", $null)
   $first = $true
@@ -25,7 +27,8 @@ if ($Kind -eq "haste") {
     [void][M]::SendMessage($e, 0xC, [IntPtr]::Zero, $u); [void][M]::PostMessage($e, 0x100, [IntPtr]13, [IntPtr]0); Start-Sleep 3
   }
   Start-Sleep $Settle; Say "4 pages open"
-  [void][M]::PostMessage($h, 0x111, [IntPtr]110, [IntPtr]0); Start-Sleep 12; Say "3 of 4 suspended"
+  # 100 + the place of "Sospendi le altre schede" in app::MENU.
+  [void][M]::PostMessage($h, 0x111, [IntPtr]117, [IntPtr]0); Start-Sleep 12; Say "3 of 4 suspended"
   [void]$p.CloseMainWindow(); [void]$p.WaitForExit(5000); Start-Sleep 2
   $p = Start-Process $Exe "--data=$data" -PassThru; Start-Sleep 12; Say "same session, reopened"
 } else {
