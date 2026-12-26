@@ -106,7 +106,9 @@ pub enum Cmd {
     NewTab, CloseTab, ReopenTab, NextTab, PrevTab, GoTab(usize), LastTab,
     NewWindow, PrivateWindow, Address, Back, Forward, Reload, HardReload, Stop,
     Star, History, Bookmarks, Downloads, Settings, Memory, FullScreen, DevTools,
-    SleepOthers, Mute, Quit, Print, Find,
+    SleepOthers, Mute, Quit, Print, Find, TabList,
+    /// 1 larger, -1 smaller, 0 as the site made it.
+    Zoom(i8),
 }
 
 /// Keyboard shortcuts, the same ones every Windows browser uses.
@@ -121,12 +123,14 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
             'R' => Reload, 'D' => Star, 'H' => History, 'J' => Downloads,
             '1'..='8' => GoTab(vk as usize - '1' as usize), '9' => LastTab,
             '\t' | '\x22' => NextTab, '\x21' => PrevTab, '\x73' => CloseTab, '\x74' => HardReload,
-            '\u{bc}' => Settings,
+            '\u{bc}' => Settings, 'F' => Find,
+            '\u{bb}' | '\x6b' => Zoom(1), '\u{bd}' | '\x6d' => Zoom(-1), '0' | '\x60' => Zoom(0),
             _ => return None,
         },
         (true, true, _) => match c {
             'T' => ReopenTab, 'N' => PrivateWindow, 'O' => Bookmarks, '\t' => PrevTab,
-            'R' => HardReload, 'M' => Mute, 'Q' => Quit, 'W' => Quit, 'I' => DevTools,
+            'R' => HardReload, 'M' => Mute, 'Q' => Quit, 'W' => Quit, 'I' => DevTools, 'A' => TabList,
+            '\u{bb}' => Zoom(1),
             _ => return None,
         },
         (false, false, true) => match c {
@@ -140,6 +144,16 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
         },
         _ => return None,
     })
+}
+
+/// The zoom after `now`, in the steps every browser uses (percent).
+pub fn zoom(now: i32, step: i8) -> i32 {
+    const STEPS: [i32; 15] = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 300, 500];
+    match step {
+        0 => 100,
+        1.. => STEPS.into_iter().find(|s| *s > now).unwrap_or(500),
+        _ => STEPS.into_iter().rev().find(|s| *s < now).unwrap_or(25),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -209,6 +223,14 @@ mod tests {
         assert_eq!(shortcut('3' as u32, true, false, false), Some(Cmd::GoTab(2)));
         assert_eq!(shortcut('A' as u32, false, false, false), None);
         assert_eq!(shortcut(0x74, false, false, false), Some(Cmd::Reload));
+    }
+
+    #[test]
+    fn zoom_steps() {
+        assert_eq!((zoom(100, 1), zoom(100, -1), zoom(130, 1), zoom(130, -1)), (110, 90, 150, 125));
+        assert_eq!((zoom(500, 1), zoom(25, -1), zoom(300, 0)), (500, 25, 100));
+        assert_eq!(shortcut(0xbb, true, false, false), Some(Cmd::Zoom(1)));
+        assert_eq!(shortcut('0' as u32, true, false, false), Some(Cmd::Zoom(0)));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::{
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Instant,
@@ -24,7 +24,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::{Com::*, LibraryLoader::*, ProcessStatus::*, SystemInformation::*, Threading::*},
+        System::{Com::*, DataExchange::IsClipboardFormatAvailable, LibraryLoader::*, ProcessStatus::*, SystemInformation::*, Threading::*},
         UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*},
     },
 };
@@ -45,6 +45,8 @@ const TICK: usize = 2;
 #[derive(Default)]
 struct Tab {
     id: u32,
+    /// The tab whose page opened this one.
+    opener: u32,
     page: Page,
     icon: Option<Icon>,
     engine: Option<(Controller, View)>,
@@ -98,6 +100,9 @@ pub struct App {
     notice: RefCell<String>,
     start: RefCell<Vec<Page>>,
     bad: RefCell<HashSet<String>>,
+    /// Percent for each site that is not at 100.
+    zooms: RefCell<BTreeMap<String, i32>>,
+    loads: RefCell<Vec<engine::Load>>,
     later: RefCell<VecDeque<Later>>,
     /// Bookmarks and past pages, read when the bar is entered.
     known: RefCell<Vec<(String, String)>>,
@@ -108,13 +113,16 @@ pub struct App {
 /// The menu, in order; an empty name is a line. The place in the list is the command's number.
 const MENU: &[(Cmd, &str)] = &[
     (Cmd::NewTab, "Nuova scheda\tCtrl+T"), (Cmd::NewWindow, "Nuova finestra\tCtrl+N"), (Cmd::PrivateWindow, "Nuova finestra privata\tCtrl+Maiusc+N"),
-    (Cmd::ReopenTab, "Riapri scheda chiusa\tCtrl+Maiusc+T"), (Cmd::Find, ""),
+    (Cmd::ReopenTab, "Riapri scheda chiusa\tCtrl+Maiusc+T"), (Cmd::TabList, "Elenco delle schede\tCtrl+Maiusc+A"), (Cmd::Find, ""),
     (Cmd::Bookmarks, "Preferiti\tCtrl+Maiusc+O"), (Cmd::History, "Cronologia\tCtrl+H"), (Cmd::Downloads, "Download\tCtrl+J"), (Cmd::Find, ""),
-    (Cmd::Mute, "Audio della scheda\tCtrl+Maiusc+M"), (Cmd::SleepOthers, "Sospendi le altre schede"), (Cmd::Memory, "Memoria\tMaiusc+Esc"), (Cmd::Find, ""),
-    (Cmd::Print, "Stampa…\tCtrl+P"), (Cmd::FullScreen, "Schermo intero\tF11"), (Cmd::DevTools, "Strumenti di sviluppo\tF12"), (Cmd::Settings, "Impostazioni\tCtrl+,"), (Cmd::Find, ""),
+    (Cmd::Find, "Trova nella pagina\tCtrl+F"), (Cmd::Zoom(1), "Ingrandisci\tCtrl++"), (Cmd::Zoom(-1), "Riduci\tCtrl+-"), (Cmd::Zoom(0), "Dimensione normale\tCtrl+0"),
+    (Cmd::FullScreen, "Schermo intero\tF11"), (Cmd::Print, "Stampa…\tCtrl+P"), (Cmd::Find, ""),
+    (Cmd::SleepOthers, "Sospendi le altre schede"), (Cmd::Memory, "Memoria\tMaiusc+Esc"), (Cmd::Find, ""),
+    (Cmd::DevTools, "Strumenti di sviluppo\tF12"), (Cmd::Settings, "Impostazioni\tCtrl+,"), (Cmd::Find, ""),
     (Cmd::Quit, "Esci\tCtrl+Maiusc+Q"),
 ];
 const MENU_ID: usize = 100;
+const CF_UNICODETEXT: u32 = 13;
 /// Windows' own completion list (CLSID_AutoComplete).
 const AUTOCOMPLETE: windows::core::GUID = windows::core::GUID::from_u128(0x00bb2763_6a77_11d0_a535_00c04fd7d062);
 
@@ -162,6 +170,7 @@ pub fn run(args: Args) -> Result<()> {
         let settings: Settings = store.load("impostazioni.json");
         let bookmarks: Vec<Page> = store.load("preferiti.json");
         let session: Session = if first { store.load("sessione.json") } else { Session::default() };
+        let zooms = RefCell::new(store.load("zoom.json"));
         let theme = paint::theme(args.private, settings.look);
         let a: &'static App = Box::leak(Box::new(App {
             hwnd, edit, tip, first, store,
@@ -169,7 +178,7 @@ pub fn run(args: Args) -> Result<()> {
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
             hover: Cell::new(Hit::None), down: Cell::new(Hit::None), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), placed: Default::default(),
-            memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), later: Default::default(),
+            memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), later: Default::default(),
             known: Default::default(), words: Default::default(), drop: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
@@ -408,8 +417,31 @@ impl App {
     }
 
     pub fn on_arriving(&self, id: u32, failed: bool) {
-        self.tab(id, |t| (t.progress, t.failed) = (2, failed));
+        let at = self.tab(id, |t| {
+            (t.progress, t.failed) = (2, failed);
+            (t.engine.as_ref().map(|e| e.0.clone()), t.page.url.clone())
+        });
+        if let Some(((Some(c), url), front)) = at {
+            engine::zoom(&c, self.zoom(&url));
+            if front {
+                self.arrange();
+            }
+        }
         self.redraw();
+    }
+
+    pub fn on_load(&self, load: engine::Load) {
+        let before = self.loads.take();
+        let mut now: Vec<_> = before.into_iter().filter(engine::running).collect();
+        now.push(load);
+        *self.loads.borrow_mut() = now;
+    }
+
+    /// Changed on the page itself, with the wheel.
+    pub fn on_zoom(&self, id: u32, percent: i32) {
+        if id == self.current() {
+            self.set_zoom(percent);
+        }
     }
 
     /// The address was a file. A tab that has shown nothing yet goes back to having no address.
@@ -473,10 +505,23 @@ impl App {
     }
 
     pub fn open_from_page(&self, id: u32, opener: Opener) {
-        let at = self.tabs.borrow().iter().position(|t| t.id == id).map_or(0, |i| i + 1);
+        let behind = engine::behind();
+        let at = {
+            let tabs = self.tabs.borrow();
+            let i = tabs.iter().position(|t| t.id == id).map_or(0, |i| i + 1);
+            // After those already opened from the same page: they stay in the order they were clicked.
+            i + tabs[i..].iter().take_while(|t| t.opener == id).count()
+        };
         let new = self.number();
-        self.tabs.borrow_mut().insert(at, Tab { id: new, opening: true, progress: 1, ..Default::default() });
-        self.select(at);
+        self.tabs.borrow_mut().insert(at, Tab { id: new, opener: id, opening: true, progress: 1, hidden: behind.then(Instant::now), ..Default::default() });
+        if behind {
+            if at <= self.active.get() {
+                self.active.set(self.active.get() + 1);
+            }
+            self.arrange();
+        } else {
+            self.select(at);
+        }
         if let Some(env) = self.env() {
             if let Err(e) = engine::open(&env, self.hwnd, new, &self.args.profile, self.args.private, Some(opener)) {
                 self.tab_ready(new, Err(e), true);
@@ -526,6 +571,7 @@ impl App {
         // The new page shows before the old one goes, so nothing flashes between them.
         self.arrange();
         if let Some(c) = &shown {
+            engine::zoom(c, self.zoom(&self.url()));
             engine::show(c, !self.minimised());
         }
         for c in &hide {
@@ -567,7 +613,7 @@ impl App {
         if !gone.page.url.is_empty() {
             let mut closed = self.closed.borrow_mut();
             closed.push(gone.page.clone());
-            if closed.len() > 25 {
+            if closed.len() > 100 {
                 closed.remove(0);
             }
         }
@@ -753,15 +799,151 @@ impl App {
                 self.rest_tabs(true);
                 self.redraw();
             }
-            Cmd::Mute => if let Some(v) = self.view() {
-                let muted = !self.tabs.borrow()[i].muted;
-                engine::mute(&v, muted);
-                self.tab(self.current(), |t| t.muted = muted);
-                self.redraw();
-            },
+            Cmd::Mute => self.mute(i),
+            Cmd::Zoom(step) => self.set_zoom(rules::zoom(self.zoom(&self.url()), step)),
+            Cmd::TabList => {
+                let names: Vec<(String, bool)> = self.tabs.borrow().iter()
+                    .map(|t| (paint::title(&t.page.title, &t.page.url).chars().take(70).collect::<String>().replace('&', "&&"), true)).collect();
+                if let Some(k) = self.popup(&names, Some(i), self.below(0)) {
+                    self.select(k);
+                }
+            }
             Cmd::Quit => { let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }; }
-            Cmd::Find => {}
+            Cmd::Find => if let (Some(e), Some(v)) = (self.env(), self.view()) {
+                self.focus_page();
+                if engine::find(&e, &v).is_err() {
+                    self.notice("Fai clic sulla pagina e premi Ctrl+F.");
+                }
+            },
         }
+    }
+
+    fn mute(&self, i: usize) {
+        let (view, on) = {
+            let mut tabs = self.tabs.borrow_mut();
+            let Some(t) = tabs.get_mut(i).filter(|t| !t.page.url.is_empty()) else { return };
+            t.muted = !t.muted;
+            (t.engine.as_ref().map(|e| e.1.clone()), t.muted)
+        };
+        if let Some(v) = view {
+            engine::mute(&v, on);
+        }
+        self.redraw();
+    }
+
+    fn zoom(&self, url: &str) -> i32 {
+        self.zooms.borrow().get(rules::host(url)).copied().unwrap_or(100)
+    }
+
+    /// For the site on screen, now and at every visit.
+    fn set_zoom(&self, percent: i32) {
+        let (url, Some(c)) = (self.url(), self.controller()) else { return };
+        // Another window may have written since.
+        let mut all = if self.args.private { self.zooms.borrow().clone() } else {
+            match self.store.read("zoom.json") { Ok(z) => z, Err(e) => return self.keep(Err(e)) }
+        };
+        if percent == 100 { all.remove(rules::host(&url)); } else { all.insert(rules::host(&url).into(), percent); }
+        if !self.args.private {
+            self.keep(self.store.save("zoom.json", &all));
+        }
+        *self.zooms.borrow_mut() = all;
+        engine::zoom(&c, percent);
+        self.arrange();
+    }
+
+    /// Closes the tabs from place `from` on, except tab `keep`.
+    fn close_others(&self, keep: u32, from: usize) {
+        let ids: Vec<u32> = self.tabs.borrow().iter().map(|t| t.id).collect();
+        let Some(k) = ids.iter().position(|id| *id == keep) else { return };
+        if self.active.get() >= from {
+            self.select(k);
+        }
+        let mut n = 0;
+        for i in (from..ids.len()).rev().filter(|i| *i != k) {
+            self.close_tab(i);
+            n += 1;
+        }
+        if n > 1 {
+            self.notice(&format!("{n} schede chiuse. Ctrl+Maiusc+T le riapre, una alla volta."));
+        }
+    }
+
+    fn tab_menu(&self, i: usize, at: POINT) {
+        let (n, Some((id, url, muted))) = (self.tabs.borrow().len(), self.tabs.borrow().get(i).map(|t| (t.id, t.page.url.clone(), t.muted))) else { return };
+        let page = !url.is_empty();
+        let sound = if muted { "Riattiva l'audio" } else { "Togli l'audio" };
+        let pick = self.popup(&[
+            ("Ricarica", page), ("Duplica", page), (sound, page), ("", true),
+            ("Chiudi", true), ("Chiudi le altre", n > 1), ("Chiudi quelle a destra", i + 1 < n), ("Riapri scheda chiusa", !self.closed.borrow().is_empty()),
+        ], None, at);
+        // The menu takes its time: the tab may have moved or gone.
+        let Some(i) = self.tabs.borrow().iter().position(|t| t.id == id) else { return };
+        match pick {
+            Some(0) => { self.select(i); self.run(Cmd::Reload) }
+            Some(1) => self.new_tab(&url, i + 1),
+            Some(2) => self.mute(i),
+            Some(4) => self.close_tab(i),
+            Some(5) => self.close_others(id, 0),
+            Some(6) => self.close_others(id, i + 1),
+            Some(7) => self.run(Cmd::ReopenTab),
+            _ => {}
+        }
+    }
+
+    /// Right click in the address bar.
+    fn field_menu(&self, l: LPARAM) {
+        let e = self.edit;
+        let send = |m, w, l| unsafe { SendMessageW(e, m, Some(WPARAM(w)), Some(LPARAM(l))).0 };
+        let picked = send(EM_GETSEL, 0, 0);
+        let (some, undo) = (picked & 0xffff != picked >> 16 & 0xffff, send(EM_CANUNDO, 0, 0) != 0);
+        let paste = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok();
+        let field = self.layout.borrow().field;
+        let at = if l.0 == -1 { self.below(field.x) } else { POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 } };
+        match self.popup(&[
+            ("Annulla", undo), ("", true), ("Taglia", some), ("Copia", some), ("Incolla", paste), ("Incolla e vai", paste), ("", true), ("Seleziona tutto", true),
+        ], None, at) {
+            Some(0) => { send(EM_UNDO, 0, 0); }
+            Some(2) => { send(WM_CUT, 0, 0); }
+            Some(3) => { send(WM_COPY, 0, 0); }
+            Some(4) => { send(WM_PASTE, 0, 0); }
+            Some(5) => {
+                send(EM_SETSEL, 0, -1);
+                send(WM_PASTE, 0, 0);
+                self.enter();
+            }
+            Some(7) => { send(EM_SETSEL, 0, -1); }
+            _ => {}
+        }
+    }
+
+    /// A point of the screen under the tabs, `x` from the window's left.
+    fn below(&self, x: i32) -> POINT {
+        let mut at = POINT { x, y: self.layout.borrow().strip };
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut at) };
+        at
+    }
+
+    /// Asks with a menu: names and whether they can be picked (an empty one is a line). Gives the place.
+    fn popup<S: AsRef<str>>(&self, names: &[(S, bool)], ticked: Option<usize>, at: POINT) -> Option<usize> {
+        let pick = unsafe {
+            let menu = CreatePopupMenu().ok()?;
+            for (i, (name, on)) in names.iter().enumerate() {
+                let mut kind = if name.as_ref().is_empty() { MF_SEPARATOR } else if *on { MF_STRING } else { MF_GRAYED };
+                if ticked == Some(i) {
+                    kind |= MF_CHECKED;
+                }
+                let _ = AppendMenuW(menu, kind, i + 1, &HSTRING::from(name.as_ref()));
+            }
+            let pick = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, None, self.hwnd, None).0;
+            let _ = DestroyMenu(menu);
+            pick
+        };
+        self.point(Hit::None);
+        (pick > 0).then(|| pick as usize - 1)
+    }
+
+    fn sure(&self, question: &str) -> bool {
+        unsafe { MessageBoxW(Some(self.hwnd), &HSTRING::from(question), w!("HASTE Browser"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
     }
 
     fn with(&self, f: impl FnOnce(&View) -> Result<()>) {
@@ -1018,7 +1200,7 @@ impl App {
         let notice = !self.notice.borrow().is_empty();
         let blank = self.controller().is_none();
         let items = if blank && self.url().is_empty() { self.start.borrow().len() } else { 0 };
-        let l = Layout::new(r.right, self.scale(), self.tabs.borrow().len(), notice, items);
+        let l = Layout::new(r.right, self.scale(), self.tabs.borrow().len(), notice, items, !blank && self.zoom(&self.url()) != 100);
         let (e, full) = (l.edit, self.full.get());
         let top = if full { 0 } else { l.chrome };
         *self.layout.borrow_mut() = l;
@@ -1097,6 +1279,7 @@ impl App {
                 active: self.active.get(), hover: self.hover.get(), down: self.down.get(),
                 back: t.back, forward: t.forward, progress: t.progress, url: t.pending.as_deref().unwrap_or(&t.page.url), pending: t.pending.is_some() || t.fresh || t.failed || t.engine.is_none(),
                 warn: self.bad.borrow().contains(rules::host(&t.page.url)),
+                zoom: self.zoom(&t.page.url),
                 starred: self.bookmarks.borrow().iter().any(|p| p.url == t.page.url),
                 editing: self.editing.get(), memory: &self.memory.borrow(), notice: &self.notice.borrow(),
                 maximised: IsZoomed(self.hwnd).as_bool(), focused: GetActiveWindow() == self.hwnd, private: self.args.private, start: start.as_deref(),
@@ -1135,6 +1318,7 @@ impl App {
                 self.run(if busy { Cmd::Stop } else { Cmd::Reload });
             }
             Hit::Star => self.run(Cmd::Star),
+            Hit::Zoom => self.run(Cmd::Zoom(0)),
             Hit::Memory => self.run(Cmd::Memory),
             Hit::Menu => self.menu(),
             Hit::CloseNotice => self.notice(""),
@@ -1178,6 +1362,7 @@ impl App {
             Hit::Forward => "Avanti (Alt+→)".into(),
             Hit::Reload => "Ricarica (Ctrl+R)".into(),
             Hit::Star => "Aggiungi o togli dai preferiti (Ctrl+D)".into(),
+            Hit::Zoom => "Ingrandimento di questo sito: un clic torna al 100% (Ctrl+0)".into(),
             Hit::Memory => "Memoria usata da finestra e motore".into(),
             Hit::Menu => "Menu".into(),
             _ => String::new(),
@@ -1185,6 +1370,7 @@ impl App {
     }
 
     fn tick(&self) {
+        engine::behind();
         self.rest_tabs(false);
         if self.minimised() {
             return;
@@ -1256,6 +1442,12 @@ impl App {
     fn enter(&self) {
         if let Some(url) = self.resolve(&self.typed()) {
             self.go(&url);
+        }
+    }
+
+    fn enter_beside(&self) {
+        if let Some(url) = self.resolve(&self.typed()) {
+            self.new_tab(&url, self.active.get() + 1);
         }
     }
 }
@@ -1333,8 +1525,21 @@ extern "system" fn address(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: u
                 app().focus_page();
                 return LRESULT(0);
             }
+            // Alt+Enter: in a tab of its own.
+            WM_SYSKEYDOWN if w.0 == VK_RETURN.0 as usize => {
+                app().enter_beside();
+                return LRESULT(0);
+            }
             // The beep of a single-line field.
-            WM_CHAR if w.0 == 13 || w.0 == 27 => return LRESULT(0),
+            WM_CHAR | WM_SYSCHAR if w.0 == 13 || w.0 == 27 => return LRESULT(0),
+            WM_CONTEXTMENU => {
+                app().field_menu(l);
+                return LRESULT(0);
+            }
+            WM_RBUTTONDOWN if GetFocus() != h => {
+                let _ = SetFocus(Some(h));
+                return LRESULT(0);
+            }
             WM_LBUTTONDOWN if GetFocus() != h => {
                 let _ = SetFocus(Some(h));
                 return LRESULT(0);
@@ -1454,6 +1659,26 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     a.close_tab(i);
                 }
             }
+            WM_RBUTTONUP => {
+                if let Hit::Tab(i) | Hit::CloseTab(i) = a.hit(l) {
+                    let mut at = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+                    let _ = ClientToScreen(h, &mut at);
+                    a.tab_menu(i, at);
+                }
+            }
+            // The extra buttons of a mouse or keyboard (APPCOMMAND_BROWSER_BACKWARD is 1, and so on).
+            WM_APPCOMMAND => {
+                a.run(match (l.0 >> 16) as u32 & 0xfff {
+                    1 => Cmd::Back,
+                    2 => Cmd::Forward,
+                    3 => Cmd::Reload,
+                    4 => Cmd::Stop,
+                    5 => Cmd::Address,
+                    6 => Cmd::Bookmarks,
+                    _ => return DefWindowProcW(h, m, w, l),
+                });
+                return LRESULT(1);
+            }
             WM_COMMAND => {
                 let (id, code) = (w.0 & 0xffff, (w.0 >> 16) as u32);
                 if l.0 == a.edit.0 as isize {
@@ -1529,6 +1754,10 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_ENDSESSION if w.0 != 0 => a.save_session(),
             WM_CLOSE => {
+                let loads = a.loads.borrow().clone();
+                if loads.iter().any(engine::running) && !a.sure("C'è un download in corso: chiudendo si interrompe.\n\nChiudere lo stesso?") {
+                    return LRESULT(0);
+                }
                 a.save_session();
                 let _ = ShowWindow(h, SW_HIDE);
                 let open: Vec<Controller> = a.tabs.borrow_mut().iter_mut().filter_map(|t| t.engine.take()).map(|e| e.0).collect();

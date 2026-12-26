@@ -12,7 +12,7 @@ use windows::{
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { None, Tab(usize), CloseTab(usize), Plus, Back, Forward, Reload, Star, Memory, Menu, CloseNotice, Item(usize), Min, Max, Close }
+pub enum Hit { None, Tab(usize), CloseTab(usize), Plus, Back, Forward, Reload, Zoom, Star, Memory, Menu, CloseNotice, Item(usize), Min, Max, Close }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
@@ -49,7 +49,7 @@ pub fn px(v: i32, scale: i32) -> i32 {
 }
 
 impl Layout {
-    pub fn new(width: i32, scale: i32, tabs: usize, notice: bool, items: usize) -> Self {
+    pub fn new(width: i32, scale: i32, tabs: usize, notice: bool, items: usize, zoomed: bool) -> Self {
         let p = |v| px(v, scale);
         let (strip, bar) = (p(38), p(44));
         let mut l = Layout { scale, width, strip, ..Default::default() };
@@ -79,8 +79,12 @@ impl Layout {
         l.field = Rect { x, y, w: (right - p(6) - x).max(p(80)), h };
         let star = Rect { x: l.field.x + l.field.w - p(34), y: y + 1, w: p(33), h: h - 2 };
         l.parts.push((Hit::Star, star));
+        let zoom = if zoomed { p(44) } else { 0 };
+        if zoomed {
+            l.parts.push((Hit::Zoom, Rect { x: star.x - zoom, w: zoom, ..star }));
+        }
         let line = p(20);
-        l.edit = Rect { x: x + p(34), y: y + (h - line) / 2, w: (star.x - x - p(38)).max(0), h: line };
+        l.edit = Rect { x: x + p(34), y: y + (h - line) / 2, w: (star.x - zoom - x - p(38)).max(0), h: line };
         l.chrome = strip + bar;
         if notice {
             l.notice = Rect { x: 0, y: l.chrome, w: width, h: p(36) };
@@ -215,6 +219,8 @@ pub struct Look<'a> {
     pub pending: bool,
     pub warn: bool,
     pub starred: bool,
+    /// Percent; shown when it is not 100.
+    pub zoom: i32,
     pub editing: bool,
     pub memory: &'a str,
     pub notice: &'a str,
@@ -350,6 +356,13 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
         }
         pen.glyph(if look.starred { "\u{e735}" } else { "\u{e734}" }, r, if look.starred { t.red } else { t.soft });
     }
+    if let Some((_, r)) = l.parts.iter().find(|(h, _)| *h == Hit::Zoom) {
+        let r = r.inset(p(2));
+        if lit(Hit::Zoom) {
+            pen.fill(r, t.hover);
+        }
+        pen.text(&format!("{}%", look.zoom), r, f.small, t.soft, DT_CENTER);
+    }
     let safe = !look.pending && look.url.starts_with("https://") && !look.warn;
     let (glyph, c) = if look.editing || look.url.is_empty() { ("\u{e721}", t.soft) }
         else if look.pending { ("\u{e774}", t.soft) }
@@ -410,7 +423,7 @@ mod tests {
             for width in [480, 700, 1366, 3840] {
                 let w = px(width, scale);
                 for n in [1, 2, 7, 60, 300] {
-                    let l = Layout::new(w, scale, n, true, 4);
+                    let l = Layout::new(w, scale, n, true, 4, true);
                     let min = l.parts.iter().find(|p| p.0 == Hit::Min).unwrap().1.x;
                     let plus = l.parts.iter().find(|p| p.0 == Hit::Plus).unwrap().1;
                     assert!(plus.x + plus.w + px(40, scale) <= min, "room to drag the window");
@@ -426,7 +439,7 @@ mod tests {
 
     #[test]
     fn narrow_tabs_are_not_closed_by_accident() {
-        let l = Layout::new(1000, 96, 14, false, 0);
+        let l = Layout::new(1000, 96, 14, false, 0, false);
         let c = l.close_of(5);
         assert_eq!(l.hit(c.x + 3, c.y + 3, 0), Hit::Tab(5));
         assert_eq!(l.hit(c.x + 3, c.y + 3, 5), Hit::CloseTab(5));

@@ -187,6 +187,14 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             }
             Ok(())
         })), &mut t)?;
+        ctl.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |c, _| {
+            let mut z = 1.0;
+            if let Some(c) = c {
+                c.ZoomFactor(&mut z)?;
+                app().on_zoom(id, (z * 100.0).round() as i32);
+            }
+            Ok(())
+        })), &mut t)?;
         view.add_FrameNavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, args| {
             if let Some(a) = args {
                 if app().blocks(id, &text(|p| a.Uri(p))) {
@@ -227,7 +235,8 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             a.KeyEventKind(&mut kind)?;
             a.VirtualKey(&mut vk)?;
             if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
-                if let Some(cmd) = keys(vk) {
+                // The engine's own search opens with the last words looked for: better than ours.
+                if let Some(cmd) = keys(vk).filter(|c| *c != crate::rules::Cmd::Find) {
                     a.SetHandled(true)?;
                     // The engine waits for this handler: do the work after it.
                     app().later(crate::app::Later::Do(cmd));
@@ -236,7 +245,10 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             Ok(())
         })), &mut t)?;
         if let Ok(v) = view.cast::<ICoreWebView2_4>() {
-            v.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(move |v, _| {
+            v.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(move |v, args| {
+                if let Some(load) = args.and_then(|a| a.DownloadOperation().ok()) {
+                    app().on_load(load);
+                }
                 // The address led to a file: the page on screen is still the old one.
                 if let Some(v) = v {
                     app().on_download(id);
@@ -276,6 +288,40 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub type Load = ICoreWebView2DownloadOperation;
+
+pub fn running(load: &Load) -> bool {
+    let mut state = COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+    unsafe { load.State(&mut state) }.is_ok() && state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+}
+
+/// Percent. Set from here it stays through navigations and is not reported back.
+pub fn zoom(ctl: &Controller, percent: i32) {
+    let (mut now, new) = (0.0, percent as f64 / 100.0);
+    unsafe {
+        if ctl.ZoomFactor(&mut now).is_ok() && (now - new).abs() > 0.001 {
+            let _ = ctl.SetZoomFactor(new);
+        }
+    }
+}
+
+/// Opens the engine's search box over the page.
+pub fn find(env: &Env, view: &View) -> Result<()> {
+    unsafe {
+        let options = env.cast::<ICoreWebView2Environment15>()?.CreateFindOptions()?;
+        view.cast::<ICoreWebView2_28>()?.Find()?.Start(&options, &FindStartCompletedHandler::create(Box::new(|_| Ok(()))))
+    }
+}
+
+/// Whether the click that is opening a page wants it behind: Ctrl, or the wheel button.
+/// shortcut: the engine does not say which button it was, so this asks Windows for a press since
+/// the last call; `App::tick` calls it too, to forget old ones.
+pub fn behind() -> bool {
+    let key = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) };
+    let wheel = key(VK_MBUTTON) != 0;
+    (wheel || key(VK_CONTROL) < 0) && key(VK_SHIFT) >= 0
 }
 
 /// The line picked in the address bar's list, if any.
