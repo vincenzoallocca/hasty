@@ -84,7 +84,7 @@ pub fn settings(s: &Settings, private: bool) -> (String, String) {
     b += &row("history", "Ricorda la cronologia", "Serve anche ai suggerimenti nella barra.", check("history", s.history));
     b += &row("look", "Aspetto", "Vale per il browser e per i siti che hanno due versioni.", choice("look", &s.look.to_string(), &[("Come Windows", "0"), ("Chiaro", "1"), ("Scuro", "2")]));
     b += "<h2>Memoria</h2>";
-    b += &row("sleep_after", "Sospendi le schede ferme", "Una scheda sospesa smette di lavorare e libera memoria. Quelle che riproducono audio restano attive. Le chat aperte in una scheda sospesa non ricevono notifiche.",
+    b += &row("sleep_after", "Sospendi le schede ferme", "Una scheda sospesa smette di lavorare; più tardi viene scaricata e libera la memoria, ma non se ci hai scritto qualcosa. Quelle che riproducono audio restano attive. Le chat aperte in una scheda sospesa non ricevono notifiche.",
         choice("sleep_after", &s.sleep_after.to_string(), &[("Dopo 1 minuto", "1"), ("Dopo 5 minuti", "5"), ("Dopo 15 minuti", "15"), ("Dopo 1 ora", "60"), ("Mai", "0")]));
     b += "<h2>Riservatezza</h2>";
     b += &row("block_ads", "Blocca pubblicità e tracciatori", "Ferma le richieste alle principali reti pubblicitarie. Se un sito non funziona, prova a disattivarlo e ricarica.", check("block_ads", s.block_ads));

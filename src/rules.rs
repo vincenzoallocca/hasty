@@ -80,6 +80,27 @@ pub fn pretty(url: &str) -> &str {
     }
 }
 
+/// Known addresses that hold every word typed, in the address or the title; those whose
+/// address begins with the text come first. `known` is (address as shown, title).
+pub fn suggest(known: &[(String, String)], typed: &str) -> Vec<String> {
+    let typed = typed.trim().to_lowercase();
+    let words: Vec<&str> = typed.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(bool, &String)> = known
+        .iter()
+        .filter_map(|(url, title)| {
+            let (u, t) = (url.to_lowercase(), title.to_lowercase());
+            let first = u.strip_prefix("www.").unwrap_or(&u).starts_with(&typed);
+            words.iter().all(|w| u.contains(w) || t.contains(w)).then_some((!first, url))
+        })
+        .collect();
+    // Stable: bookmarks, then the newest, stay in that order.
+    found.sort_by_key(|f| f.0);
+    found.into_iter().take(8).map(|f| f.1.clone()).collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cmd {
     NewTab, CloseTab, ReopenTab, NextTab, PrevTab, GoTab(usize), LastTab,
@@ -125,7 +146,9 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
 pub enum Rest { Keep, Sleep, Unload }
 
 /// What a background tab should do. Unloading loses the page, so it only follows a sleep
-/// the engine accepted, and never touches a tab with typed text or sound.
+/// the engine accepted, and never touches a tab with typed text or sound. Sleeping saves work
+/// but little memory (measured: 3%); unloading is what gives memory back, so it comes early
+/// on a computer that is filling up.
 pub fn rest(idle_min: u64, asleep: bool, audio: bool, typed: bool, ram_load: u32, sleep_after: u64) -> Rest {
     if audio || sleep_after == 0 {
         return Rest::Keep;
@@ -134,8 +157,8 @@ pub fn rest(idle_min: u64, asleep: bool, audio: bool, typed: bool, ram_load: u32
         let short = ram_load >= 90 && idle_min >= 1;
         return if idle_min >= sleep_after || short { Rest::Sleep } else { Rest::Keep };
     }
-    let tight = ram_load >= 90 && idle_min >= sleep_after;
-    if !typed && (idle_min >= sleep_after.max(5) * 6 || tight) {
+    let tight = ram_load >= 80 && idle_min >= sleep_after;
+    if !typed && (idle_min >= sleep_after.max(5) * 3 || tight) {
         return Rest::Unload;
     }
     Rest::Keep
@@ -193,11 +216,21 @@ mod tests {
         assert_eq!(rest(4, false, false, false, 50, 5), Rest::Keep);
         assert_eq!(rest(5, false, false, false, 50, 5), Rest::Sleep);
         assert_eq!(rest(1, false, false, false, 95, 5), Rest::Sleep);
-        assert_eq!(rest(30, true, false, false, 50, 5), Rest::Unload);
-        assert_eq!(rest(5, true, false, false, 95, 5), Rest::Unload);
+        assert_eq!(rest(14, true, false, false, 50, 5), Rest::Keep);
+        assert_eq!(rest(15, true, false, false, 50, 5), Rest::Unload);
+        assert_eq!(rest(5, true, false, false, 80, 5), Rest::Unload);
         assert_eq!(rest(999, true, false, true, 99, 5), Rest::Keep, "typed text is never lost");
         assert_eq!(rest(999, false, true, false, 99, 5), Rest::Keep, "music goes on");
         assert_eq!(rest(999, false, false, false, 99, 0), Rest::Keep, "turned off");
+    }
+
+    #[test]
+    fn suggestions() {
+        let known: Vec<_> = [("it.wikipedia.org/wiki/Napoli", "Napoli"), ("www.wikihow.it", "Guide"), ("haste.it", "HASTE Collective")].map(|(a, b)| (a.to_string(), b.to_string())).into();
+        assert_eq!(suggest(&known, "wiki"), ["www.wikihow.it", "it.wikipedia.org/wiki/Napoli"]);
+        assert_eq!(suggest(&known, "collective"), ["haste.it"]);
+        assert_eq!(suggest(&known, "NAPOLI wiki"), ["it.wikipedia.org/wiki/Napoli"]);
+        assert!(suggest(&known, " ").is_empty() && suggest(&known, "zzz").is_empty());
     }
 
     #[test]

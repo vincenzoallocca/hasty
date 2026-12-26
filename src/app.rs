@@ -95,7 +95,10 @@ pub struct App {
     start: RefCell<Vec<Page>>,
     bad: RefCell<HashSet<String>>,
     later: RefCell<VecDeque<Later>>,
+    /// Bookmarks and past pages, read when the bar is entered.
+    known: RefCell<Vec<(String, String)>>,
     words: Arc<Mutex<Vec<String>>>,
+    drop: RefCell<Option<IAutoCompleteDropDown>>,
 }
 
 /// The menu, in order; an empty name is a line. The place in the list is the command's number.
@@ -145,7 +148,6 @@ pub fn run(args: Args) -> Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&class);
-        dark_menus();
         let hwnd = CreateWindowExW(Default::default(), class.lpszClassName, w!("HASTE Browser"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(module), None)?;
         let scale = GetDpiForWindow(hwnd) as i32;
         let edit = CreateWindowExW(Default::default(), w!("EDIT"), None, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, Some(hwnd), Some(HMENU(1 as _)), Some(module), None)?;
@@ -163,7 +165,7 @@ pub fn run(args: Args) -> Result<()> {
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
             hover: Cell::new(Hit::None), down: Cell::new(Hit::None), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), later: Default::default(),
-            words: Default::default(), args,
+            known: Default::default(), words: Default::default(), drop: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
 
@@ -220,12 +222,16 @@ pub fn run(args: Args) -> Result<()> {
     }
 }
 
-/// Popup menus follow the dark theme only through this unnamed function, in uxtheme since 1903.
-unsafe fn dark_menus() {
-    if let Ok(ux) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) {
-        if let Some(f) = GetProcAddress(ux, windows::core::PCSTR(135 as _)) {
-            let set: extern "system" fn(i32) -> i32 = std::mem::transmute(f);
-            set(1);
+/// Popup menus take the window's theme only through these unnamed functions, in uxtheme since 1903.
+fn menu_theme(dark: bool) {
+    unsafe {
+        let Ok(ux) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
+        let find = |n: usize| GetProcAddress(ux, windows::core::PCSTR(n as _));
+        if let (Some(mode), Some(flush)) = (find(135), find(136)) {
+            let mode: extern "system" fn(i32) -> i32 = std::mem::transmute(mode);
+            let flush: extern "system" fn() = std::mem::transmute(flush);
+            mode(if dark { 2 } else { 3 });
+            flush();
         }
     }
 }
@@ -508,6 +514,8 @@ impl App {
         unsafe {
             if blank {
                 let _ = SetFocus(Some(self.edit));
+                // Windows says nothing when the field had the keyboard already.
+                self.start_editing();
             } else if let Some(c) = shown {
                 let _ = c.MoveFocus(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             } else {
@@ -942,6 +950,7 @@ impl App {
 
     fn frame(&self) {
         unsafe {
+            menu_theme(self.theme.get().dark);
             let dark = BOOL(self.theme.get().dark as i32);
             let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
             let _ = DwmExtendFrameIntoClientArea(self.hwnd, &MARGINS { cyTopHeight: 1, ..Default::default() });
@@ -1125,7 +1134,7 @@ impl App {
             Hit::Tab(i) => {
                 let tabs = self.tabs.borrow();
                 let Some(t) = tabs.get(i) else { return String::new() };
-                let state = if t.asleep { "\nSospesa: libera memoria" } else if t.engine.is_none() && !t.page.url.is_empty() { "\nSi carica quando la apri" } else { "" };
+                let state = if t.asleep { "\nSospesa" } else if t.engine.is_none() && !t.page.url.is_empty() { "\nSi carica quando la apri" } else { "" };
                 format!("{}\n{}{state}", paint::title(&t.page.title, &t.page.url), rules::pretty(&t.page.url))
             }
             Hit::CloseTab(_) => "Chiudi scheda (Ctrl+W)".into(),
@@ -1160,7 +1169,10 @@ impl App {
             let auto: IAutoComplete2 = CoCreateInstance(&AUTOCOMPLETE, None, CLSCTX_INPROC_SERVER)?;
             let list: IEnumString = Words { all: self.words.clone(), at: Mutex::new(0) }.into();
             auto.Init(self.edit, &list.cast::<windows::core::IUnknown>()?, PCWSTR::null(), PCWSTR::null())?;
-            auto.SetOptions((ACO_AUTOSUGGEST.0 | ACO_UPDOWNKEYDROPSLIST.0 | ACO_WORD_FILTER.0) as u32)
+            // `rules::suggest` has chosen already: Windows only shows the list.
+            auto.SetOptions((ACO_AUTOSUGGEST.0 | ACO_UPDOWNKEYDROPSLIST.0 | ACO_NOPREFIXFILTERING.0) as u32)?;
+            *self.drop.borrow_mut() = auto.cast().ok();
+            Ok(())
         }
     }
 
@@ -1170,10 +1182,11 @@ impl App {
         }
         let url = self.shown();
         if !self.args.private {
-            let mut words: Vec<String> = self.bookmarks.borrow().iter().map(|p| rules::pretty(&p.url).into()).collect();
-            let mut have: HashSet<String> = words.iter().cloned().collect();
-            words.extend(self.store.history().iter().map(|p| rules::pretty(&p.url).to_string()).filter(|w| have.insert(w.clone())).take(1000));
-            *self.words.lock().unwrap() = words;
+            let mut have = HashSet::new();
+            let known = self.bookmarks.borrow().iter().chain(&self.store.history())
+                .map(|p| (rules::pretty(&p.url).to_string(), p.title.clone()))
+                .filter(|(u, _)| have.insert(u.clone())).collect();
+            *self.known.borrow_mut() = known;
         }
         unsafe {
             let _ = SetWindowTextW(self.edit, &HSTRING::from(url));
@@ -1182,10 +1195,22 @@ impl App {
         self.redraw();
     }
 
-    fn enter(&self) {
+    fn typed(&self) -> String {
         let mut text = vec![0u16; unsafe { GetWindowTextLengthW(self.edit) } as usize + 1];
         let n = unsafe { GetWindowTextW(self.edit, &mut text) } as usize;
-        if let Some(url) = self.resolve(&String::from_utf16_lossy(&text[..n])) {
+        String::from_utf16_lossy(&text[..n])
+    }
+
+    fn suggest(&self) {
+        *self.words.lock().unwrap() = rules::suggest(&self.known.borrow(), &self.typed());
+        let list = self.drop.borrow().clone();
+        if let Some(list) = list {
+            let _ = unsafe { list.ResetEnumerator() };
+        }
+    }
+
+    fn enter(&self) {
+        if let Some(url) = self.resolve(&self.typed()) {
             self.go(&url);
         }
     }
@@ -1390,6 +1415,8 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 if l.0 == a.edit.0 as isize {
                     if code == EN_SETFOCUS {
                         a.start_editing();
+                    } else if code == EN_CHANGE && a.editing.get() {
+                        a.suggest();
                     } else if code == EN_KILLFOCUS && !a.away.get() && a.editing.replace(false) {
                         a.show_address();
                     }

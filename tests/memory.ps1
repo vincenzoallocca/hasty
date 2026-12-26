@@ -7,12 +7,13 @@ $data = Join-Path $env:TEMP ("mem-" + [guid]::NewGuid())
 Add-Type 'using System;using System.Runtime.InteropServices;public class M{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string l);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);}'
 function Ours { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($data) } }
 function Say($what) {
-  $all = Ours; $shell = 0; $engine = 0
+  $all = Ours; $shell = 0; $engine = 0; $ws = 0
   foreach ($c in $all) {
     $q = Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue
+    $ws += (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($c.ProcessId)").WorkingSetPrivate
     if ($c.Name -eq "haste-browser.exe") { $shell += $q.PrivateMemorySize64 } else { $engine += $q.PrivateMemorySize64 }
   }
-  "{0,-7} {1,-26} processes={2,2}  window={3,5:N1} MB  engine={4,6:N1} MB  total={5,6:N1} MB" -f $Kind, $what, @($all).Count, ($shell / 1MB), ($engine / 1MB), (($shell + $engine) / 1MB)
+  "{0,-7} {1,-26} processes={2,2}  window={3,5:N1} MB  engine={4,6:N1} MB  total={5,6:N1} MB  in RAM={6,6:N1} MB" -f $Kind, $what, @($all).Count, ($shell / 1MB), ($engine / 1MB), (($shell + $engine) / 1MB), ($ws / 1MB)
 }
 if ($Kind -eq "haste") {
   $p = Start-Process $Exe "--data=$data" -PassThru; Start-Sleep 3; Say "empty window"

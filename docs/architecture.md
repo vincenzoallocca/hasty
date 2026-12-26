@@ -41,8 +41,8 @@ The cost of the choice: it is Chromium underneath, and its memory is the engine'
 1. A new tab and the start page have no web process: the window draws them.
 2. A restored session loads only the open tab.
 3. A hidden tab stops drawing and is told to use less memory, at once.
-4. After 5 minutes (1 when memory is nearly full) it is suspended.
-5. After 30 minutes suspended it is unloaded, keeping its address and title. Never with typed text, a large embedded frame (what is typed there cannot be seen) or sound.
+4. After 5 minutes (1 when memory is nearly full) it is suspended: it stops working, but keeps most of its memory.
+5. After 15 minutes (5 when four fifths of the memory are taken) it is unloaded, which is what gives memory back, keeping its address and title. Never with typed text, a large embedded frame (what is typed there cannot be seen) or sound.
 
 `rules::rest` holds 4 and 5 and is tested.
 
