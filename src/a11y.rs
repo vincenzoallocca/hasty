@@ -407,7 +407,7 @@ impl IRawElementProviderFragment_Impl for Provider_Impl {
         let found = match to {
             NavigateDirection_Parent => parent,
             NavigateDirection_FirstChild => family(self.0).next(),
-            NavigateDirection_LastChild => family(self.0).last(),
+            NavigateDirection_LastChild => family(self.0).next_back(),
             NavigateDirection_NextSibling => parent.and_then(|of| family(of).skip_while(|n| *n != self.0).nth(1)),
             _ => parent.and_then(|of| family(of).take_while(|n| *n != self.0).last()),
         };

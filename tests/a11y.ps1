@@ -30,7 +30,7 @@ public class A {
 '@
 [void][A]::SetProcessDPIAware()
 $AE = [Windows.Automation.AutomationElement]; $Tree = [Windows.Automation.TreeWalker]::RawViewWalker
-$failed = 0
+$failed = 0; $ErrorActionPreference = 'Stop'
 function Check($name, $ok, $got) { if ($ok) { "ok   $name" } else { "FAIL $name -> $got"; $script:failed++ } }
 function Find($name) { $root.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::NameProperty, $name))) }
 function Until($what, $seconds = 8) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { try { $r = & $what; if ($r) { return $r } } catch {}; Start-Sleep -Milliseconds 100 } }
@@ -51,11 +51,12 @@ $page = Join-Path $data 'uno.html'; [void](New-Item -ItemType Directory $data); 
 $p = Start-Process $Exe "--data=$data", ('file:///' + $page.Replace('\', '/')) -PassThru
 try {
   $h = Until { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { $p.MainWindowHandle } }
+  # Asked first: once the .NET client has looked at the window, this process sees the field through that client's own proxy.
+  $e = [A]::FindWindowEx($h, [IntPtr]::Zero, 'Edit', $null); $field = Until { [A]::Name($e) }
   $root = $AE::FromHandle($h)
   Check 'the open tab has the title of its page' (Until { (Open) -eq 'uno' } 20) (Open)
   Show $root 0
-  $e = [A]::FindWindowEx($h, [IntPtr]::Zero, 'Edit', $null)
-  Check 'the address field has a name' ([A]::Name($e) -eq 'Indirizzo o ricerca') ([A]::Name($e))
+  Check 'the address field has a name' ($field -eq 'Indirizzo o ricerca') $field
   Check 'back is there and off' ((Find 'Indietro') -and -not (Find 'Indietro').Current.IsEnabled)
   $new = Find 'Nuova scheda'; $r = $new.Current.BoundingRectangle
   $at = $AE::FromPoint((New-Object Windows.Point(($r.X + $r.Width / 2), ($r.Y + $r.Height / 2))))
