@@ -2,15 +2,28 @@
 #   powershell -File tests\a11y.ps1 -Exe target\release\haste-browser.exe [-Shot folder]
 # Uses its own data folder, needs no network, and never takes the keyboard or the mouse.
 param([string]$Exe, [string]$Shot)
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
-Add-Type -ReferencedAssemblies System.Drawing @'
-using System; using System.Drawing; using System.Runtime.InteropServices;
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, WindowsBase
+Add-Type -ReferencedAssemblies System.Drawing, UIAutomationClient, UIAutomationTypes, WindowsBase @'
+using System; using System.Drawing; using System.Runtime.InteropServices; using System.Windows.Automation;
+[ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IUia { void a(); void b(); void c(); IElement ElementFromHandle(IntPtr h); }
+[ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IElement { void a(); void b(); void c(); void d(); void e(); void f(); void g(); [return: MarshalAs(UnmanagedType.Struct)] object GetCurrentPropertyValue(int id); }
 public class A {
   [StructLayout(LayoutKind.Sequential)] public struct R { public int l, t, r, b; }
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
+  // The field is a control of Windows, which the .NET client shows as a bare pane: it is asked through the client that screen readers use.
+  public static string Name(IntPtr h) { var u = (IUia)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"))); return (string)u.ElementFromHandle(h).GetCurrentPropertyValue(30005); }
+  // Events come on threads where a script cannot run.
+  public static volatile bool Selected, Changed;
+  public static void Listen(AutomationElement root) {
+    Automation.AddAutomationEventHandler(SelectionItemPattern.ElementSelectedEvent, root, TreeScope.Subtree, (s, e) => Selected = true);
+    Automation.AddStructureChangedEventHandler(root, TreeScope.Subtree, (s, e) => Changed = true);
+  }
   public static void Key(IntPtr h, int k) { PostMessage(h, 0x100, (IntPtr)k, IntPtr.Zero); PostMessage(h, 0x101, (IntPtr)k, (IntPtr)0xC0000000L); }
   public static void Shot(IntPtr h, string file) { R r; GetWindowRect(h, out r); using (var b = new Bitmap(r.r - r.l, r.b - r.t)) { using (var g = Graphics.FromImage(b)) { var d = g.GetHdc(); PrintWindow(h, d, 2); g.ReleaseHdc(d); } b.Save(file); } }
 }
@@ -41,25 +54,22 @@ try {
   $root = $AE::FromHandle($h)
   Check 'the open tab has the title of its page' (Until { (Open) -eq 'uno' } 20) (Open)
   Show $root 0
-  $edit = $root.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)))
-  Check 'the address field has a name' ($edit.Current.Name -eq 'Indirizzo o ricerca') $edit.Current.Name
+  $e = [A]::FindWindowEx($h, [IntPtr]::Zero, 'Edit', $null)
+  Check 'the address field has a name' ([A]::Name($e) -eq 'Indirizzo o ricerca') ([A]::Name($e))
   Check 'back is there and off' ((Find 'Indietro') -and -not (Find 'Indietro').Current.IsEnabled)
   $new = Find 'Nuova scheda'; $r = $new.Current.BoundingRectangle
   $at = $AE::FromPoint((New-Object Windows.Point(($r.X + $r.Width / 2), ($r.Y + $r.Height / 2))))
   # Another window may be over this one: only then the point says something else.
   if ($at.Current.ProcessId -eq $p.Id) { Check 'the point under a button finds it' ($at.Current.Name -eq 'Nuova scheda') $at.Current.Name }
 
-  $heard = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList))
-  [Windows.Automation.Automation]::AddAutomationEventHandler([Windows.Automation.SelectionItemPattern]::ElementSelectedEvent, $root, 'Descendants', { param($s, $e) [void]$heard.Add('selected') })
-  [Windows.Automation.Automation]::AddStructureChangedEventHandler($root, 'Subtree', { param($s, $e) [void]$heard.Add('structure') })
+  [A]::Listen($root)
   Press $new
   Check '"Nuova scheda" opens a tab and shows it' (Until { (Tabs).Count -eq 2 -and (Open) -eq 'Nuova scheda' }) (Open)
-  Check 'the listeners hear of both' (Until { $heard -contains 'selected' -and $heard -contains 'structure' }) "$heard"
+  Check 'the listeners hear of both' (Until { [A]::Selected -and [A]::Changed }) "selected $([A]::Selected), changed $([A]::Changed)"
   Check 'the star is not there on an empty tab' (-not (Find 'Salva nei preferiti'))
   if ($Shot) { [A]::Shot($h, "$Shot\nuova.png") }
 
   # The keyboard, by messages to the window: F6 from the field, arrows, Enter.
-  $e = [IntPtr]$edit.Current.NativeWindowHandle
   [A]::Key($e, 0x75); Check 'F6 goes to the open tab' (Until { (Ring) -eq 'Nuova scheda' }) (Ring)
   if ($Shot) { Start-Sleep -Milliseconds 300; [A]::Shot($h, "$Shot\anello-scheda.png") }
   [A]::Key($h, 0x25); Check 'an arrow goes to the tab beside it' (Until { (Ring) -eq 'uno' }) (Ring)
