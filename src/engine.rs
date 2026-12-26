@@ -322,6 +322,13 @@ pub fn clear_data(view: &View) -> Result<()> {
     }
 }
 
+/// A line for the page on screen, which must be one of the browser's own.
+pub fn tell(view: &View, line: &str) {
+    if text(|p| unsafe { view.Source(p) }).starts_with("haste://") {
+        let _ = unsafe { view.PostWebMessageAsString(&HSTRING::from(line)) };
+    }
+}
+
 pub fn navigate(view: &View, url: &str) -> Result<()> {
     unsafe { view.Navigate(&HSTRING::from(url)) }
 }
