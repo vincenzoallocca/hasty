@@ -71,6 +71,25 @@ pub fn encode(s: &str, keep: &[u8]) -> String {
     out
 }
 
+/// The sites written in a list, however they were copied: `https://www.a.it/x, b.it` gives `a.it` and `b.it`.
+pub fn sites(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.to_lowercase().split([',', ';', ' ', '\n']).filter(|w| !w.is_empty()) {
+        let full = if word.contains("://") { word.to_string() } else { format!("https://{word}") };
+        let site = host(&full).trim_start_matches("www.").to_string();
+        if site.contains('.') && !site.starts_with('.') && !site.ends_with('.') && !out.contains(&site) {
+            out.push(site);
+        }
+    }
+    out
+}
+
+/// Whether the page at `url` belongs to one of `sites`, or to a subdomain of one.
+pub fn among(url: &str, sites: &[String]) -> bool {
+    let host = host(url);
+    sites.iter().any(|s| host.strip_suffix(s.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
+
 /// What the address bar shows while it is not being edited.
 pub fn pretty(url: &str) -> &str {
     let s = url.strip_prefix("https://").unwrap_or(url);
@@ -106,7 +125,7 @@ pub enum Cmd {
     NewTab, CloseTab, ReopenTab, NextTab, PrevTab, GoTab(usize), LastTab,
     NewWindow, PrivateWindow, Address, Back, Forward, Reload, HardReload, Stop,
     Star, History, Bookmarks, Downloads, Settings, Memory, FullScreen, DevTools,
-    SleepOthers, Mute, Quit, Print, Find, TabList, Menu,
+    SleepOthers, Mute, Quit, Print, Find, TabList, Menu, Help,
     /// 1 larger, -1 smaller, 0 as the site made it.
     Zoom(i8),
     /// From the page to the tabs, to the bar, and round again; true goes the other way.
@@ -141,7 +160,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
         (false, true, false) if c == '\x1b' => Memory,
         (false, true, false) if c == '\x75' => Area(true),
         (false, false, false) => match c {
-            '\x74' => Reload, '\x75' => Area(false), '\x79' => Menu, '\x7a' => FullScreen, '\x7b' => DevTools,
+            '\x70' => Help, '\x74' => Reload, '\x75' => Area(false), '\x79' => Menu, '\x7a' => FullScreen, '\x7b' => DevTools,
             '\u{a6}' => Back, '\u{a7}' => Forward,
             _ => return None,
         },
@@ -257,6 +276,15 @@ mod tests {
         assert_eq!(suggest(&known, "collective"), ["haste.it"]);
         assert_eq!(suggest(&known, "NAPOLI wiki"), ["it.wikipedia.org/wiki/Napoli"]);
         assert!(suggest(&known, " ").is_empty() && suggest(&known, "zzz").is_empty());
+    }
+
+    #[test]
+    fn allowed_sites() {
+        let list = sites("https://www.Giornale.it/a?b, meteo.it;meteo.it  parola https://x:y@z.it:8/ .it a.");
+        assert_eq!(list, ["giornale.it", "meteo.it", "z.it"]);
+        assert!(among("https://giornale.it/x", &list) && among("http://video.meteo.it/", &list));
+        assert!(!among("https://nongiornale.it/", &list) && !among("https://giornale.it.evil.com/", &list) && !among("https://evil.com/?https://meteo.it/", &list));
+        assert!(!among("https://giornale.it/", &[]) && sites(" , ").is_empty());
     }
 
     #[test]

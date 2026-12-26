@@ -7,7 +7,7 @@ engine.rs  the only file that talks to WebView2
 a11y.rs    names, keyboard and UI Automation for what app.rs draws
 paint.rs   layout, hit testing, themes, GDI drawing
 rules.rs   pure decisions: address or search, shortcuts, when a tab rests
-store.rs   settings, bookmarks, history, session on disk
+store.rs   settings, bookmarks, history, session on disk; reads other browsers' bookmarks
 shield.rs  ad and tracker hosts
 pages.rs   haste:// pages
 ```
@@ -47,6 +47,14 @@ The cost of the choice: it is Chromium underneath, and its memory is the engine'
 
 `rules::rest` holds 4 and 5 and is tested.
 
+## The browser's own pages
+
+`pages.rs` writes them whole each time they open: one style sheet, one script, no state in the page. A page asks with `postMessage`; `App::on_message` does it and, for a setting, answers with the words to show once it is on disk. What is taken out of a list goes at once and can be put back once: the window keeps the last one and its place.
+
+The welcome (`haste://benvenuto/`) is a page and not part of the start page, which the window draws without a web process. It takes the first tab of a profile that has no bookmarks and no history, until it is dismissed.
+
+The help page lists every shortcut with the command it runs. A test presses each one through `rules::shortcut`, and fails when a shortcut or a menu line is missing from the page.
+
 ## Threads and callbacks
 
 Everything runs on the window's thread. Windows and the engine can call back in while being called, so no `RefCell` borrow is held across such a call. Work asked for inside an engine callback is queued (`Later`) and done after it returns, because the engine waits for its callbacks.
@@ -65,6 +73,7 @@ Each UI Automation object holds only which part it is and asks the window for th
 | A page gives orders to the browser | messages count only when their source is `haste://`; host objects are off |
 | A page reads history or settings | other origins cannot fetch or frame `haste://` |
 | A title or address carries HTML | escaped, and the policy runs one script with a random number |
+| Bookmarks brought in from another browser | its bookmark files only, read and never written; `http` and `https` only; a damaged file counts as none |
 | `javascript:` or `user@host` in the bar | searched, never opened |
 | A bad certificate | the engine's warning page; the lock becomes a warning for that host |
 | Windows nobody clicked for | refused |

@@ -22,6 +22,10 @@ pub struct Settings {
     pub history: bool,
     /// 0 follows Windows, 1 light, 2 dark: the engine's own numbers.
     pub look: i32,
+    /// Sites whose pages keep their ads, subdomains included.
+    pub allow: Vec<String>,
+    /// The first start's page may still come up.
+    pub welcome: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +39,8 @@ impl Default for Settings {
             passwords: false,
             history: true,
             look: 0,
+            allow: Vec::new(),
+            welcome: true,
         }
     }
 }
@@ -192,6 +198,38 @@ pub fn bookmarks_from_html(html: &str) -> Vec<Page> {
     out
 }
 
+/// The bookmarks of the browsers found on this computer, by name. Their bookmark files are the
+/// only ones opened, and only to be read; one that is missing, held or damaged counts as absent.
+pub fn other_browsers(local: &Path) -> Vec<(&'static str, Vec<Page>)> {
+    let read = |(name, folder)| {
+        let mut profiles: Vec<PathBuf> = fs::read_dir(local.join(folder)).ok()?.flatten().map(|d| d.path())
+            .filter(|p| p.file_name().is_some_and(|n| n == "Default" || n.to_string_lossy().starts_with("Profile "))).collect();
+        profiles.sort();
+        let mut list = Vec::new();
+        // The second file holds what Chrome keeps in the Google account.
+        for path in profiles.iter().flat_map(|p| [p.join("Bookmarks"), p.join("AccountBookmarks")]) {
+            let json: serde_json::Value = fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            json["roots"].as_object().into_iter().flat_map(|r| r.values()).for_each(|r| gather(r, &mut list));
+        }
+        let mut seen = std::collections::HashSet::new();
+        list.retain(|p| seen.insert(p.url.clone()));
+        (!list.is_empty()).then_some((name, list))
+    };
+    [("Chrome", "Google/Chrome/User Data"), ("Edge", "Microsoft/Edge/User Data")].into_iter().filter_map(read).collect()
+}
+
+/// The web pages in one folder of a Chromium bookmark file, and in the folders inside it.
+/// The JSON reader stops at 128 levels, so this does too.
+fn gather(node: &serde_json::Value, out: &mut Vec<Page>) {
+    let url = node["url"].as_str().unwrap_or("");
+    if url.starts_with("http://") || url.starts_with("https://") {
+        // Microseconds since 1601.
+        let at = node["date_added"].as_str().and_then(|d| d.parse::<u64>().ok()).map_or(0, |d| (d / 1_000_000).saturating_sub(11_644_473_600));
+        out.push(Page { url: url.into(), title: node["name"].as_str().unwrap_or("").into(), at });
+    }
+    node["children"].as_array().into_iter().flatten().for_each(|c| gather(c, out));
+}
+
 fn attribute(tag: &str, name: &str) -> Option<String> {
     let low = tag.to_ascii_lowercase();
     let i = low.find(&format!(" {name}=\""))? + name.len() + 3;
@@ -281,6 +319,36 @@ mod tests {
         let left = fs::read_to_string(s.dir.join("history.jsonl")).unwrap().lines().count();
         assert_eq!(left, HISTORY_MAX);
         assert_eq!(s.history()[0].url, "https://a/0", "order survives the rewrite");
+        fs::remove_dir_all(s.dir).unwrap();
+    }
+
+    #[test]
+    fn other_browsers_are_read_and_nothing_else() {
+        let s = temp("others");
+        let put = |path: &str, text: &str| {
+            let path = s.dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        assert!(other_browsers(&s.dir).is_empty(), "no browser, no offer");
+        let chrome = "Google/Chrome/User Data";
+        put(&format!("{chrome}/Default/Bookmarks"), r#"{"roots":{"bookmark_bar":{"type":"folder","name":"Barra","children":[
+            {"type":"url","name":"<img src=x onerror=alert(1)>","url":"https://a.it/","date_added":"13411267200000000"},
+            {"type":"folder","name":"Dentro","children":[{"type":"url","name":"b","url":"http://b.it/"},{"type":"url","name":"copia","url":"https://a.it/"}]},
+            {"type":"url","name":"no","url":"javascript:alert(1)"},{"type":"url","name":"no","url":"file:///C:/x"},{"type":"url","name":"no","url":"chrome://settings/"},
+            {"type":"url","name":7,"url":["https://no.it/"]},null,3]},"other":{"children":"none"},"synced":null},"version":1}"#);
+        put(&format!("{chrome}/Profile 2/AccountBookmarks"), r#"{"roots":{"other":{"children":[{"url":"https://c.it/","name":"c","date_added":"x"}]}}}"#);
+        put(&format!("{chrome}/System Profile/Bookmarks"), r#"{"roots":{"other":{"children":[{"url":"https://no.it/"}]}}}"#);
+        put("Microsoft/Edge/User Data/Default/Bookmarks", "{\"roots\":{\"bookmark_bar\":{\"chil");
+        // Held by another program: a folder in its place cannot be read either.
+        fs::create_dir_all(s.dir.join("Microsoft/Edge/User Data/Profile 1/Bookmarks")).unwrap();
+        let found = other_browsers(&s.dir);
+        assert_eq!(found.len(), 1, "Edge has nothing that can be read");
+        assert_eq!(found[0].0, "Chrome");
+        let got: Vec<_> = found[0].1.iter().map(|p| (p.url.as_str(), p.at)).collect();
+        assert_eq!(got, [("https://a.it/", 1_766_793_600), ("http://b.it/", 0), ("https://c.it/", 0)]);
+        put("Microsoft/Edge/User Data/Default/Bookmarks", &format!("{}1{}", "{\"roots\":".repeat(5000), "}".repeat(5000)));
+        assert_eq!(other_browsers(&s.dir).len(), 1, "a file made to exhaust the stack is only a damaged one");
         fs::remove_dir_all(s.dir).unwrap();
     }
 

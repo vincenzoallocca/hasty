@@ -122,17 +122,19 @@ pub struct App {
     known: RefCell<Vec<(String, String)>>,
     words: Arc<Mutex<Vec<String>>>,
     drop: RefCell<Option<IAutoCompleteDropDown>>,
+    /// The last page taken out of the bookmarks (true) or the history, and its place, for one undo.
+    removed: RefCell<Option<(bool, usize, Page)>>,
 }
 
 /// The menu, in order; an empty name is a line. The place in the list is the command's number.
-const MENU: &[(Cmd, &str)] = &[
+pub const MENU: &[(Cmd, &str)] = &[
     (Cmd::NewTab, "Nuova scheda\tCtrl+T"), (Cmd::NewWindow, "Nuova finestra\tCtrl+N"), (Cmd::PrivateWindow, "Nuova finestra privata\tCtrl+Maiusc+N"),
     (Cmd::ReopenTab, "Riapri scheda chiusa\tCtrl+Maiusc+T"), (Cmd::TabList, "Elenco delle schede\tCtrl+Maiusc+A"), (Cmd::Find, ""),
     (Cmd::Bookmarks, "Preferiti\tCtrl+Maiusc+O"), (Cmd::History, "Cronologia\tCtrl+H"), (Cmd::Downloads, "Download\tCtrl+J"), (Cmd::Find, ""),
     (Cmd::Find, "Trova nella pagina\tCtrl+F"), (Cmd::Zoom(1), "Ingrandisci\tCtrl++"), (Cmd::Zoom(-1), "Riduci\tCtrl+-"), (Cmd::Zoom(0), "Dimensione normale\tCtrl+0"),
     (Cmd::FullScreen, "Schermo intero\tF11"), (Cmd::Print, "Stampa…\tCtrl+P"), (Cmd::Find, ""),
     (Cmd::SleepOthers, "Sospendi le altre schede"), (Cmd::Memory, "Memoria\tMaiusc+Esc"), (Cmd::Find, ""),
-    (Cmd::DevTools, "Strumenti di sviluppo\tF12"), (Cmd::Settings, "Impostazioni\tCtrl+,"), (Cmd::Find, ""),
+    (Cmd::DevTools, "Strumenti di sviluppo\tF12"), (Cmd::Settings, "Impostazioni\tCtrl+,"), (Cmd::Help, "Aiuto\tF1"), (Cmd::Find, ""),
     (Cmd::Quit, "Esci\tCtrl+Maiusc+Q"),
 ];
 const MENU_ID: usize = 100;
@@ -144,12 +146,21 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
+/// Where every program of this user keeps its data.
+fn local() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into()).into()
+}
+
+/// What the other browsers on this computer have and `have` does not.
+fn offers(have: &[Page]) -> Vec<pages::Offer> {
+    let have: HashSet<&str> = have.iter().map(|p| p.url.as_str()).collect();
+    store::other_browsers(&local()).iter().map(|(name, list)| (*name, list.iter().filter(|p| !have.contains(p.url.as_str())).count())).collect()
+}
+
 pub fn run(args: Args) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let base = args.data.clone().unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into())).join("HASTE Browser")
-        });
+        let base = args.data.clone().unwrap_or_else(|| local().join("HASTE Browser"));
         let store = Store::open(base.join("profili").join(&args.profile)).map_err(|e| Error::new(E_FAIL, format!("La cartella dei dati non si apre: {e}")))?;
         // Only the first normal window of a profile owns its session, until it closes. One opened
         // from another window starts empty and leaves the saved session alone.
@@ -195,7 +206,7 @@ pub fn run(args: Args) -> Result<()> {
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
             hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), later: Default::default(),
-            known: Default::default(), words: Default::default(), drop: Default::default(), args,
+            known: Default::default(), words: Default::default(), drop: Default::default(), removed: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
 
@@ -215,7 +226,9 @@ pub fn run(args: Args) -> Result<()> {
             }
         }
         if open.is_empty() {
-            open.push(Page::default());
+            // The welcome comes back until it is dismissed or this profile has something of its own.
+            let new = first && a.settings.borrow().welcome && a.bookmarks.borrow().is_empty() && a.store.history().is_empty();
+            open.push(Page { url: if new { pages::WELCOME.into() } else { String::new() }, ..Default::default() });
         }
         a.tabs.borrow_mut().extend(open.into_iter().map(|page| Tab { id: a.number(), page, hidden: Some(Instant::now()), ..Default::default() }));
         a.active.set(active);
@@ -335,9 +348,10 @@ impl App {
         let r = place.rcNormalPosition;
         let session = {
             let tabs = self.tabs.borrow();
+            let kept = |t: &&Tab| !t.page.url.is_empty() && t.page.url != pages::WELCOME;
             Session {
-                tabs: tabs.iter().filter(|t| !t.page.url.is_empty()).map(|t| t.page.clone()).collect(),
-                active: tabs.iter().take(self.active.get()).filter(|t| !t.page.url.is_empty()).count(),
+                tabs: tabs.iter().filter(kept).map(|t| t.page.clone()).collect(),
+                active: tabs.iter().take(self.active.get()).filter(kept).count(),
                 window: known.then_some([r.left, r.top, r.right, r.bottom, (place.showCmd == SW_SHOWMAXIMIZED.0 as u32) as i32]),
             }
         };
@@ -807,6 +821,7 @@ impl App {
             Cmd::Bookmarks => self.own("preferiti"),
             Cmd::Settings => self.own("impostazioni"),
             Cmd::Memory => self.own("memoria"),
+            Cmd::Help => self.own("aiuto"),
             Cmd::Downloads => match self.view() {
                 Some(v) => engine::downloads(&v),
                 None => self.notice("Apri prima una pagina: l'elenco dei download appartiene al motore web."),
@@ -1001,16 +1016,68 @@ impl App {
         self.redraw();
     }
 
-    fn change_bookmarks(&self, f: impl FnOnce(&mut Vec<Page>)) {
+    /// False when the change did not reach the disk.
+    fn change_bookmarks(&self, f: impl FnOnce(&mut Vec<Page>)) -> bool {
         // Another window may have changed the file since.
         let mut list: Vec<Page> = match self.store.read("preferiti.json") {
             Ok(list) => list,
-            Err(e) => return self.keep(Err(e)),
+            Err(e) => {
+                self.keep(Err(e));
+                return false;
+            }
         };
         f(&mut list);
         let done = self.store.save("preferiti.json", &list);
+        let saved = done.is_ok();
         *self.bookmarks.borrow_mut() = list;
         self.keep(done);
+        saved
+    }
+
+    fn change_history(&self, f: impl FnOnce(&mut Vec<Page>)) {
+        self.keep(self.store.read_history().and_then(|mut list| {
+            f(&mut list);
+            self.store.write_history(&list)
+        }));
+    }
+
+    fn take_out(&self, list: &mut Vec<Page>, url: &str, star: bool) {
+        if let Some(at) = list.iter().position(|p| p.url == url) {
+            *self.removed.borrow_mut() = Some((star, at, list[at].clone()));
+        }
+        list.retain(|p| p.url != url);
+    }
+
+    fn put_back(&self) {
+        let Some((star, at, page)) = self.removed.take() else { return };
+        let put = |list: &mut Vec<Page>| if !list.iter().any(|p| p.url == page.url) {
+            // The history is in order of time, and other pages may have come in since.
+            let at = if star { at.min(list.len()) } else { list.iter().position(|p| p.at <= page.at).unwrap_or(list.len()) };
+            list.insert(at, page);
+        };
+        if star { self.change_bookmarks(put); } else { self.change_history(put) }
+    }
+
+    /// Adds the ones that are not there yet and says how many they were.
+    fn add_bookmarks(&self, new: Vec<Page>) {
+        let (found, mut added) = (new.len(), 0);
+        let saved = self.change_bookmarks(|list| {
+            let mut have: HashSet<String> = list.iter().map(|p| p.url.clone()).collect();
+            for p in new {
+                if have.insert(p.url.clone()) {
+                    list.push(p);
+                    added += 1;
+                }
+            }
+        });
+        if saved {
+            self.notice(&match added {
+                0 if found == 0 => "Lì dentro non ho trovato preferiti.".into(),
+                0 => "Nessun preferito nuovo: erano già tutti qui.".into(),
+                n => format!("Preferiti aggiunti: {n}."),
+            });
+            self.with(|v| unsafe { v.Reload() });
+        }
     }
 
     fn fill_start(&self) {
@@ -1027,15 +1094,32 @@ impl App {
 
     /// Whether a request made by tab `id` is refused. Opening an ad network's own site still works.
     pub fn blocks(&self, id: u32, url: &str) -> bool {
-        self.settings.borrow().block_ads && shield::blocks(url) && self.tab(id, |t| !shield::blocks(&t.page.url)).is_some_and(|r| r.0)
+        let s = self.settings.borrow();
+        s.block_ads && shield::blocks(url) && self.tab(id, |t| !shield::blocks(&t.page.url) && !rules::among(&t.page.url, &s.allow)).is_some_and(|r| r.0)
     }
 
     pub fn own_page(&self, url: &str) -> (String, String) {
-        match rules::host(url) {
-            "cronologia" => pages::history(&if self.args.private { Vec::new() } else { self.store.history() }),
-            "preferiti" => pages::bookmarks(&self.store.load::<Vec<Page>>("preferiti.json")),
+        let private = self.args.private;
+        let bookmarks = || self.store.load::<Vec<Page>>("preferiti.json");
+        let (html, policy) = match rules::host(url) {
+            "cronologia" => pages::history(&if private { Vec::new() } else { self.store.history() }, if url.ends_with("?tutte") { usize::MAX } else { pages::RECENT }, self.settings.borrow().history, private),
+            "preferiti" => {
+                let list = bookmarks();
+                pages::bookmarks(&list, &offers(&list))
+            }
             "memoria" => pages::memory(&self.usage()),
-            _ => pages::settings(&self.settings.borrow(), self.args.private),
+            "aiuto" => pages::help(),
+            "benvenuto" => pages::welcome(&self.settings.borrow(), &offers(&bookmarks())),
+            _ => pages::settings(&self.settings.borrow(), private),
+        };
+        (if private { html.replacen("<html", "<html class=\"private\"", 1) } else { html }, policy)
+    }
+
+    /// Shows a line on the browser's own page in tab `id`.
+    fn tell(&self, id: u32, text: &str) {
+        let view = self.tab(id, |t| t.engine.as_ref().map(|e| e.1.clone())).and_then(|v| v.0);
+        if let Some(v) = view {
+            engine::tell(&v, text);
         }
     }
 
@@ -1062,20 +1146,26 @@ impl App {
         let get = |k: &str| m[k].as_str().unwrap_or("").to_string();
         let v = get("v");
         match get("a").as_str() {
-            "set" => self.set(&get("k"), &v),
-            "forget" => {
-                self.keep(self.store.read_history().and_then(|mut list| {
-                    list.retain(|p| p.url != v);
-                    self.store.write_history(&list)
-                }));
-            }
+            "set" => if let Some(said) = self.set(&get("k"), &v) { self.tell(id, &said) },
+            "forget" => self.change_history(|l| self.take_out(l, &v, false)),
+            "undo" => self.put_back(),
             "clear-history" => {
                 self.keep(self.store.write_history(&[]));
                 self.with(engine::clear_history);
                 self.with(|v| unsafe { v.Reload() });
             }
             "clear-data" => self.with(engine::clear_data),
-            "unstar" => self.change_bookmarks(|l| l.retain(|p| p.url != v)),
+            "unstar" => { self.change_bookmarks(|l| self.take_out(l, &v, true)); }
+            "import-from" => match store::other_browsers(&local()).into_iter().find(|b| b.0 == v) {
+                Some((_, list)) => self.add_bookmarks(list),
+                None => self.notice("Adesso quei preferiti non si leggono. Chiudi l'altro browser e riprova."),
+            },
+            "welcome-done" => {
+                self.set("welcome", "false");
+                self.later(Later::Do(Cmd::NewTab));
+                self.later(Later::Close(id));
+            }
+            "downloads" => self.later(Later::Do(Cmd::Downloads)),
             // The engine stands still while its callback has a dialog open.
             "import" => self.later(Later::Import),
             "export" => self.later(Later::Export),
@@ -1094,14 +1184,22 @@ impl App {
         }
     }
 
-    fn set(&self, key: &str, value: &str) {
+    /// Changes one setting and gives the words that say so, when it was kept.
+    fn set(&self, key: &str, value: &str) -> Option<String> {
         let on = value == "true";
         if !self.args.private {
             // Another window may have changed something else.
             match self.store.read("impostazioni.json") {
                 Ok(s) => *self.settings.borrow_mut() = s,
-                Err(e) => return self.keep(Err(e)),
+                Err(e) => {
+                    self.keep(Err(e));
+                    return None;
+                }
             }
+        }
+        let allow = rules::sites(value);
+        if key == "allow" && allow.is_empty() && !value.trim().is_empty() {
+            return Some("Qui non riconosco un sito. Scrivilo così: esempio.it".into());
         }
         {
             let mut s = self.settings.borrow_mut();
@@ -1114,39 +1212,34 @@ impl App {
                 "tracking" => s.tracking = value.parse().unwrap_or(s.tracking).clamp(0, 3),
                 "passwords" => s.passwords = on,
                 "look" => s.look = value.parse().unwrap_or(s.look).clamp(0, 2),
-                _ => return,
+                "allow" => s.allow = allow,
+                "welcome" => s.welcome = on,
+                _ => return None,
             }
         }
         let s = self.settings.borrow().clone();
-        if !self.args.private {
-            self.keep(self.store.save("impostazioni.json", &s));
-        }
+        let done = if self.args.private { Ok(()) } else { self.store.save("impostazioni.json", &s) };
+        let saved = done.is_ok();
+        self.keep(done);
         if let Some(v) = self.view() {
             let _ = engine::apply(&v, &s);
         }
         if key == "look" {
             self.dress();
         }
+        saved.then(|| match key {
+            _ if self.args.private => "Fatto. Vale finché questa finestra resta aperta.".into(),
+            "allow" if s.allow.is_empty() => "Salvato. Il blocco vale per tutti i siti.".into(),
+            "allow" => format!("Salvato. Senza blocco: {}. Ricarica la pagina per vedere la differenza.", s.allow.join(", ")),
+            "block_ads" | "tracking" => "Salvato. Vale per le pagine che apri o ricarichi da adesso.".into(),
+            _ => "Salvato.".into(),
+        })
     }
 
     fn import(&self) {
         let Some(path) = self.ask_file(false) else { return };
         match std::fs::read(&path) {
-            Ok(bytes) => {
-                let new = store::bookmarks_from_html(&String::from_utf8_lossy(&bytes));
-                let mut added = 0;
-                self.change_bookmarks(|list| {
-                    let mut have: HashSet<String> = list.iter().map(|p| p.url.clone()).collect();
-                    for p in new {
-                        if have.insert(p.url.clone()) {
-                            list.push(p);
-                            added += 1;
-                        }
-                    }
-                });
-                self.notice(&format!("Preferiti aggiunti: {added}."));
-                self.with(|v| unsafe { v.Reload() });
-            }
+            Ok(bytes) => self.add_bookmarks(store::bookmarks_from_html(&String::from_utf8_lossy(&bytes))),
             Err(e) => self.notice(&format!("Il file non si legge: {e}")),
         }
     }
@@ -1602,7 +1695,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match m {
             WM_PAINT => {
                 a.paint();
-                a.tell();
+                a.announce();
             }
             WM_GETOBJECT => return a.describe(h, w, l),
             WM_CONTEXTMENU if l.0 == -1 => a.menu(),

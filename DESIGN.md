@@ -23,4 +23,5 @@ A test (`paint::tests::colours`) keeps text at 7:1, quiet text at 4.5:1 and red 
 - **Corners** are square. Lines are 1 px. No shadows, blur, gradients or animation: progress moves in the steps the engine really reports.
 - **The memory figure** in the bar is the product's signature: it is always there, always true, and opens the page that explains it.
 - **The start page is drawn by the window itself**, so a new tab starts no web process.
+- **Own pages:** each option says what changes for whoever uses it, and answers when it is kept. One button in evidence at most: the next thing to do. What is taken out of a list can be put back; what cannot come back asks twice.
 - **Words:** a control names its action; a problem says what happened and what to do.

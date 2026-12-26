@@ -295,7 +295,7 @@ impl App {
 
     /// Tells whoever listens what is different from the last time. Every change repaints the
     /// window, so this is called after painting.
-    pub(super) fn tell(&self) {
+    pub(super) fn announce(&self) {
         if !ASKED.get() || !unsafe { UiaClientsAreListening() }.as_bool() {
             return;
         }

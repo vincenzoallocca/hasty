@@ -28,9 +28,11 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\HASTE Browser`, ed eliminando 
 
 - Schede: riordino, clic centrale per chiudere, riapertura, sessione ripresa all'avvio.
 - Barra unica per indirizzi e ricerche, con suggerimenti da preferiti e cronologia.
-- Preferiti (importa ed esporta il file HTML di qualsiasi browser), cronologia, download, stampa, zoom, strumenti di sviluppo.
+- Al primo avvio, una pagina breve porta qui con un clic i preferiti di Chrome o Edge: legge solo i loro file dei preferiti e non li modifica.
+- Preferiti (importa ed esporta il file HTML di qualsiasi browser), cronologia giorno per giorno, download, stampa, zoom, strumenti di sviluppo. Quello che togli da un elenco si può rimettere subito.
+- `F1` apre l'aiuto: le risposte alle domande più comuni e tutte le scorciatoie.
 - Finestre private: niente cronologia, cookie o dati su disco.
-- Blocco delle principali reti pubblicitarie e di tracciamento, anche nelle finestre private.
+- Blocco delle principali reti pubblicitarie e di tracciamento, anche nelle finestre private. Un sito che non funziona si esclude dalle Impostazioni.
 - Schede ferme sospese dopo 5 minuti e poi scaricate, mai se vi trovano testo scritto o se suonano.
 - La memoria usata è sempre nella barra; un clic mostra quanto pesa la finestra e quanto il motore.
 
