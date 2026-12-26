@@ -106,9 +106,11 @@ pub enum Cmd {
     NewTab, CloseTab, ReopenTab, NextTab, PrevTab, GoTab(usize), LastTab,
     NewWindow, PrivateWindow, Address, Back, Forward, Reload, HardReload, Stop,
     Star, History, Bookmarks, Downloads, Settings, Memory, FullScreen, DevTools,
-    SleepOthers, Mute, Quit, Print, Find, TabList,
+    SleepOthers, Mute, Quit, Print, Find, TabList, Menu,
     /// 1 larger, -1 smaller, 0 as the site made it.
     Zoom(i8),
+    /// From the page to the tabs, to the bar, and round again; true goes the other way.
+    Area(bool),
 }
 
 /// Keyboard shortcuts, the same ones every Windows browser uses.
@@ -137,8 +139,9 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
             '\x25' => Back, '\x27' => Forward, 'D' => Address, _ => return None,
         },
         (false, true, false) if c == '\x1b' => Memory,
+        (false, true, false) if c == '\x75' => Area(true),
         (false, false, false) => match c {
-            '\x74' => Reload, '\x75' => Address, '\x7a' => FullScreen, '\x7b' => DevTools,
+            '\x74' => Reload, '\x75' => Area(false), '\x79' => Menu, '\x7a' => FullScreen, '\x7b' => DevTools,
             '\u{a6}' => Back, '\u{a7}' => Forward,
             _ => return None,
         },
@@ -223,6 +226,7 @@ mod tests {
         assert_eq!(shortcut('3' as u32, true, false, false), Some(Cmd::GoTab(2)));
         assert_eq!(shortcut('A' as u32, false, false, false), None);
         assert_eq!(shortcut(0x74, false, false, false), Some(Cmd::Reload));
+        assert_eq!([false, true].map(|shift| shortcut(0x75, false, shift, false)), [false, true].map(|back| Some(Cmd::Area(back))));
     }
 
     #[test]

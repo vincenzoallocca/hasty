@@ -8,11 +8,12 @@ use windows::{
         Foundation::*,
         Graphics::{Gdi::*, Imaging::*},
         System::{Com::*, Registry::*},
+        UI::{Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW}, WindowsAndMessaging::*},
     },
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { None, Tab(usize), CloseTab(usize), Plus, Back, Forward, Reload, Zoom, Star, Memory, Menu, CloseNotice, Item(usize), Min, Max, Close }
+pub enum Hit { None, Tab(usize), CloseTab(usize), Plus, Back, Forward, Reload, Zoom, Lock, Field, Star, Memory, Menu, CloseNotice, Item(usize), Min, Max, Close }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
@@ -83,6 +84,9 @@ impl Layout {
         if zoomed {
             l.parts.push((Hit::Zoom, Rect { x: star.x - zoom, w: zoom, ..star }));
         }
+        l.parts.push((Hit::Lock, Rect { w: p(34), ..l.field }));
+        // After what lies on it: the rest of the frame leads to the text.
+        l.parts.push((Hit::Field, l.field));
         let line = p(20);
         l.edit = Rect { x: x + p(34), y: y + (h - line) / 2, w: (star.x - zoom - x - p(38)).max(0), h: line };
         l.chrome = strip + bar;
@@ -102,12 +106,26 @@ impl Layout {
         Rect { x: t.x + t.w - p(30), y: p(7), w: p(24), h: p(24) }
     }
 
+    /// On a narrow tab only the open one has a cross: no closing by mistake.
+    pub fn crossed(&self, i: usize, active: usize) -> bool {
+        let w = self.tabs[i].w;
+        w >= px(76, self.scale) || (i == active && w >= px(44, self.scale))
+    }
+
+    /// The place of a part, if the window has it now.
+    pub fn rect(&self, h: Hit) -> Option<Rect> {
+        match h {
+            Hit::Tab(i) => self.tabs.get(i).copied(),
+            Hit::CloseTab(i) => (i < self.tabs.len()).then(|| self.close_of(i)),
+            Hit::Item(i) => self.items.get(i).map(|r| Rect { x: r.x - px(10, self.scale), w: r.w + px(20, self.scale), ..*r }),
+            _ => self.parts.iter().find(|p| p.0 == h).map(|p| p.1),
+        }
+    }
+
     pub fn hit(&self, x: i32, y: i32, active: usize) -> Hit {
         for (i, t) in self.tabs.iter().enumerate() {
             if t.has(x, y) {
-                // On a narrow tab only the open one has a cross: no closing by mistake.
-                let room = t.w >= px(76, self.scale) || (i == active && t.w >= px(44, self.scale));
-                return if room && self.close_of(i).has(x, y) { Hit::CloseTab(i) } else { Hit::Tab(i) };
+                return if self.crossed(i, active) && self.close_of(i).has(x, y) { Hit::CloseTab(i) } else { Hit::Tab(i) };
             }
         }
         if let Some((h, _)) = self.parts.iter().find(|(_, r)| r.has(x, y)) {
@@ -121,9 +139,11 @@ const fn rgb(v: u32) -> COLORREF {
     COLORREF((v & 0xff) << 16 | (v & 0xff00) | v >> 16)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub dark: bool,
+    /// One of Windows' contrast themes: only the system's own colours.
+    pub contrast: bool,
     pub strip: COLORREF,
     pub bar: COLORREF,
     pub field: COLORREF,
@@ -131,15 +151,39 @@ pub struct Theme {
     pub soft: COLORREF,
     pub line: COLORREF,
     pub hover: COLORREF,
+    /// Behind a part held down, or a cross pointed at.
+    pub press: COLORREF,
+    /// Text and icons on `hover` and `press`.
+    pub over: COLORREF,
+    /// The icon of a button that cannot be used now.
+    pub off: COLORREF,
     pub red: COLORREF,
 }
 
-const DARK: Theme = Theme { dark: true, strip: rgb(0x0a0a0a), bar: rgb(0x1c1b1a), field: rgb(0x0a0a0a), ink: rgb(0xf2f0eb), soft: rgb(0xa8a399), line: rgb(0x3a3834), hover: rgb(0x2e2c29), red: rgb(0xff5a3d) };
-const LIGHT: Theme = Theme { dark: false, strip: rgb(0xd9d5cb), bar: rgb(0xf2f0eb), field: rgb(0xffffff), ink: rgb(0x0a0a0a), soft: rgb(0x57534c), line: rgb(0xbdb7a9), hover: rgb(0xe2ded5), red: rgb(0xd4200a) };
+const DARK: Theme = Theme { dark: true, contrast: false, strip: rgb(0x0a0a0a), bar: rgb(0x1c1b1a), field: rgb(0x0a0a0a), ink: rgb(0xf2f0eb), soft: rgb(0xa8a399), line: rgb(0x3a3834), hover: rgb(0x2e2c29), press: rgb(0x3a3834), over: rgb(0xf2f0eb), off: rgb(0x3a3834), red: rgb(0xff5a3d) };
+const LIGHT: Theme = Theme { dark: false, contrast: false, strip: rgb(0xd9d5cb), bar: rgb(0xf2f0eb), field: rgb(0xffffff), ink: rgb(0x0a0a0a), soft: rgb(0x57534c), line: rgb(0xbdb7a9), hover: rgb(0xe2ded5), press: rgb(0xbdb7a9), over: rgb(0x0a0a0a), off: rgb(0xbdb7a9), red: rgb(0xd4200a) };
 /// A private window is oxblood in both themes, so it is never mistaken for the other kind.
-const PRIVATE: Theme = Theme { dark: true, strip: rgb(0x2a0703), bar: rgb(0x4a0d06), field: rgb(0x2a0703), ink: rgb(0xf2f0eb), soft: rgb(0xd9b3ac), line: rgb(0x7a2a20), hover: rgb(0x641609), red: rgb(0xff8a73) };
+const PRIVATE: Theme = Theme { dark: true, contrast: false, strip: rgb(0x2a0703), bar: rgb(0x4a0d06), field: rgb(0x2a0703), ink: rgb(0xf2f0eb), soft: rgb(0xd9b3ac), line: rgb(0x7a2a20), hover: rgb(0x641609), press: rgb(0x7a2a20), over: rgb(0xf2f0eb), off: rgb(0x7a2a20), red: rgb(0xff8a73) };
+
+/// A contrast theme has eight colours chosen by its user, and nothing else may be drawn.
+fn system(c: impl Fn(SYS_COLOR_INDEX) -> COLORREF) -> Theme {
+    let (back, ink, pick, over) = (c(COLOR_WINDOW), c(COLOR_WINDOWTEXT), c(COLOR_HIGHLIGHT), c(COLOR_HIGHLIGHTTEXT));
+    Theme { dark: back.0 >> 8 & 255 < 128, contrast: true, strip: back, bar: back, field: back, ink, soft: ink, line: ink, hover: pick, press: pick, over, off: c(COLOR_GRAYTEXT), red: pick }
+}
+
+/// How much larger than usual Windows is asked to write, in hundredths.
+pub fn text_size() -> i32 {
+    let (mut v, mut size) = (100u32, 4u32);
+    let _ = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Accessibility"), w!("TextScaleFactor"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut size)) };
+    v.clamp(100, 225) as i32
+}
 
 pub fn theme(private: bool, look: i32) -> Theme {
+    let mut hc = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    let asked = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, Some(&mut hc as *mut _ as *mut _), Default::default()) };
+    if asked.is_ok() && hc.dwFlags.contains(HCF_HIGHCONTRASTON) {
+        return system(|i| COLORREF(unsafe { GetSysColor(i) }));
+    }
     match look {
         _ if private => return PRIVATE,
         1 => return LIGHT,
@@ -200,7 +244,7 @@ pub fn icon(png: &IStream, size: i32) -> Result<Icon> {
     }
 }
 
-pub struct TabLook<'a> { pub title: &'a str, pub icon: Option<&'a Icon>, pub resting: bool, pub audio: bool, pub muted: bool }
+pub struct TabLook<'a> { pub id: u32, pub title: &'a str, pub icon: Option<&'a Icon>, pub resting: bool, pub audio: bool, pub muted: bool }
 
 pub struct Look<'a> {
     pub layout: &'a Layout,
@@ -210,6 +254,8 @@ pub struct Look<'a> {
     pub active: usize,
     pub hover: Hit,
     pub down: Hit,
+    /// The part that has the keyboard.
+    pub ring: Hit,
     pub back: bool,
     pub forward: bool,
     /// 0 idle, 1 asked, 2 arriving.
@@ -229,6 +275,36 @@ pub struct Look<'a> {
     pub private: bool,
     /// The start page's lines, when it shows: heading, then name and host of each.
     pub start: Option<&'a [(String, String)]>,
+}
+
+impl Look<'_> {
+    /// Whether a button does anything now.
+    pub fn enabled(&self, h: Hit) -> bool {
+        match h {
+            Hit::Back => self.back,
+            Hit::Forward => self.forward,
+            Hit::Star => !self.url.is_empty() && !self.url.starts_with("haste://"),
+            _ => true,
+        }
+    }
+
+    /// The start page's heading, and what is under it when there is nothing to list.
+    pub fn greeting(&self) -> (&'static str, &'static str) {
+        if self.private { ("Finestra privata", "Cronologia, cookie e dati dei siti spariscono quando la chiudi. I file scaricati restano.") }
+        else if self.start.is_none_or(|l| l.is_empty()) { ("Dove andiamo?", "Scrivi un indirizzo o una ricerca. Con Ctrl+D salvi una pagina e la ritrovi qui.") }
+        else { ("Riprendi da qui", "") }
+    }
+
+    /// What can be said of the address: the picture, whether it warns, and the words.
+    pub fn lock(&self) -> (&'static str, bool, &'static str) {
+        let local = matches!(rules::host(self.url), "localhost" | "127.0.0.1" | "::1");
+        if self.editing || self.url.is_empty() { ("\u{e721}", false, "") }
+        else if self.pending { ("\u{e774}", false, "Pagina non ancora arrivata") }
+        else if self.warn { ("\u{e7ba}", true, "Attenzione: il certificato del sito non è valido") }
+        else if self.url.starts_with("https://") { ("\u{e72e}", false, "Connessione protetta") }
+        else if self.url.starts_with("http://") && !local { ("\u{e7ba}", true, "Attenzione: connessione non protetta") }
+        else { ("\u{e7c3}", false, "Pagina di questo computer") }
+    }
 }
 
 struct Pen<'a> { dc: HDC, look: &'a Look<'a> }
@@ -260,12 +336,13 @@ impl Pen<'_> {
     fn glyph(&self, s: &str, r: Rect, c: COLORREF) {
         self.text(s, r, self.look.fonts.icon, c, DT_CENTER | DT_NOCLIP);
     }
-    fn picture(&self, i: &Icon, x: i32, y: i32, faded: bool) {
+    /// `size` differs from the picture's own only until the site sends it again, after a change of screen.
+    fn picture(&self, i: &Icon, x: i32, y: i32, size: i32, faded: bool) {
         unsafe {
             let from = CreateCompatibleDC(Some(self.dc));
             let old = SelectObject(from, i.0.into());
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: if faded { 110 } else { 255 }, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
-            let _ = AlphaBlend(self.dc, x, y, i.1, i.1, from, 0, 0, i.1, i.1, blend);
+            let _ = AlphaBlend(self.dc, x, y, size, size, from, 0, 0, i.1, i.1, blend);
             SelectObject(from, old);
             let _ = DeleteDC(from);
         }
@@ -278,7 +355,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
     let p = |v| px(v, l.scale);
     let pen = Pen { dc, look };
     let lit = |h: Hit| look.hover == h;
-    let starry = !look.url.is_empty() && !look.url.starts_with("haste://");
+    let starry = look.enabled(Hit::Star);
     let bar = Rect { x: 0, y: l.strip, w: l.width, h: p(44) };
     pen.fill(Rect { x: 0, y: 0, w: l.width, h: l.strip }, t.strip);
     pen.fill(bar, t.bar);
@@ -286,20 +363,23 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
     for (i, (r, tab)) in l.tabs.iter().zip(&look.tabs).enumerate() {
         let on = i == look.active;
         let over = lit(Hit::Tab(i)) || lit(Hit::CloseTab(i));
-        if on || over {
-            pen.fill(*r, if on { t.bar } else { t.hover });
+        if over && !on && t.contrast {
+            // Filled, it would look like the open one.
+            pen.frame(*r, t.hover, p(2));
+        } else if on || over {
+            pen.fill(*r, if on && !t.contrast { t.bar } else { t.hover });
         } else if i + 1 != look.active {
             pen.fill(Rect { x: r.x + r.w - 1, y: p(11), w: 1, h: l.strip - p(22) }, t.line);
         }
-        let ink = if on && look.focused { t.ink } else { t.soft };
+        let ink = if on && t.contrast { t.over } else if on && look.focused { t.ink } else { t.soft };
         let narrow = r.w < p(76);
         let cross = if narrow { on && r.w >= p(44) } else { on || over };
         let size = p(16);
         let mut x = r.x + if narrow { ((r.w - size) / 2).max(p(2)) } else { p(12) };
         if !(narrow && cross) && r.w >= size {
             match tab.icon {
-                Some(icon) => pen.picture(icon, x, (l.strip - size) / 2, tab.resting),
-                None => pen.glyph(if tab.title == NEW_TAB { "\u{e710}" } else { "\u{e774}" }, Rect { x, y: 0, w: size, h: l.strip }, t.soft),
+                Some(icon) => pen.picture(icon, x, (l.strip - size) / 2, size, tab.resting),
+                None => pen.glyph(if tab.title == NEW_TAB { "\u{e710}" } else { "\u{e774}" }, Rect { x, y: 0, w: size, h: l.strip }, if on && t.contrast { ink } else { t.soft }),
             }
         }
         if !narrow {
@@ -314,21 +394,25 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
         }
         if cross {
             let c = l.close_of(i);
-            if lit(Hit::CloseTab(i)) {
-                pen.fill(c, if on { t.hover } else { t.line });
+            let hot = lit(Hit::CloseTab(i));
+            if hot {
+                pen.fill(c, if t.contrast { t.bar } else if on { t.hover } else { t.press });
             }
-            pen.text("\u{e711}", c, f.tiny, ink, DT_CENTER);
+            pen.text("\u{e711}", c, f.tiny, if hot && t.contrast { t.ink } else { ink }, DT_CENTER);
         }
     }
 
     for (h, r) in &l.parts {
         let (h, r) = (*h, *r);
-        let enabled = match h { Hit::Back => look.back, Hit::Forward => look.forward, Hit::Star => starry, _ => true };
-        let red = h == Hit::Close && lit(h);
-        if enabled && lit(h) {
-            pen.fill(r, if red { rgb(0xc42b1c) } else if look.down == h { t.line } else { t.hover });
+        if matches!(h, Hit::Lock | Hit::Field | Hit::Star) {
+            continue;
         }
-        let ink = if red { rgb(0xffffff) } else if !enabled { t.line } else { t.ink };
+        let hot = look.enabled(h) && lit(h);
+        let red = h == Hit::Close && hot && !t.contrast;
+        if hot {
+            pen.fill(r, if red { rgb(0xc42b1c) } else if look.down == h { t.press } else { t.hover });
+        }
+        let ink = if red { rgb(0xffffff) } else if hot { t.over } else if !look.enabled(h) { t.off } else { t.ink };
         let glyph = match h {
             Hit::Plus => "\u{e710}", Hit::Back => "\u{e72b}", Hit::Forward => "\u{e72a}",
             Hit::Reload => if look.progress > 0 { "\u{e711}" } else { "\u{e72c}" },
@@ -342,7 +426,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
         };
         pen.text(tiny, r, f.tiny, ink, DT_CENTER);
         if h == Hit::Memory {
-            pen.text(look.memory, r, f.small, t.soft, DT_CENTER);
+            pen.text(look.memory, r, f.small, if hot { t.over } else { t.soft }, DT_CENTER);
         }
     }
 
@@ -354,7 +438,8 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
         if lit(Hit::Star) {
             pen.fill(r, t.hover);
         }
-        pen.glyph(if look.starred { "\u{e735}" } else { "\u{e734}" }, r, if look.starred { t.red } else { t.soft });
+        let c = if lit(Hit::Star) && t.contrast { t.over } else if look.starred { t.red } else { t.soft };
+        pen.glyph(if look.starred { "\u{e735}" } else { "\u{e734}" }, r, c);
     }
     if let Some((_, r)) = l.parts.iter().find(|(h, _)| *h == Hit::Zoom) {
         let r = r.inset(p(2));
@@ -363,13 +448,8 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
         }
         pen.text(&format!("{}%", look.zoom), r, f.small, t.soft, DT_CENTER);
     }
-    let safe = !look.pending && look.url.starts_with("https://") && !look.warn;
-    let (glyph, c) = if look.editing || look.url.is_empty() { ("\u{e721}", t.soft) }
-        else if look.pending { ("\u{e774}", t.soft) }
-        else if safe { ("\u{e72e}", t.soft) }
-        else if look.warn || look.url.starts_with("http://") && !matches!(rules::host(look.url), "localhost" | "127.0.0.1" | "::1") { ("\u{e7ba}", t.red) }
-        else { ("\u{e7c3}", t.soft) };
-    pen.glyph(glyph, Rect { x: field.x, y: field.y, w: p(34), h: field.h }, c);
+    let (glyph, warns, _) = look.lock();
+    pen.glyph(glyph, Rect { x: field.x, y: field.y, w: p(34), h: field.h }, if warns { t.red } else { t.soft });
 
     if look.progress > 0 {
         let w = if look.progress == 1 { l.width / 4 } else { l.width * 2 / 3 };
@@ -386,23 +466,37 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
     }
 
     if height > l.chrome {
-        pen.fill(Rect { x: 0, y: l.chrome, w: l.width, h: height - l.chrome }, t.bar);
-        let Some(lines) = look.start else { return };
-        let x = l.field.x;
-        let title = if look.private { "Finestra privata" } else if lines.is_empty() { "Dove andiamo?" } else { "Riprendi da qui" };
-        pen.text(title, Rect { x, y: l.chrome + p(32), w: l.width - x, h: p(40) }, f.title, t.ink, DT_LEFT);
-        if lines.is_empty() {
-            let why = if look.private { "Cronologia, cookie e dati dei siti spariscono quando la chiudi. I file scaricati restano." } else { "Scrivi un indirizzo o una ricerca. Con Ctrl+D salvi una pagina e la ritrovi qui." };
-            pen.text(why, Rect { x, y: l.chrome + p(76), w: l.width - x - p(16), h: p(28) }, f.text, t.soft, DT_LEFT);
+        start(&pen, height);
+    }
+    if let Some(r) = l.rect(look.ring) {
+        // Two colours, so that one of them stands out on whatever is under it.
+        pen.frame(r, t.red, p(2));
+        pen.frame(r.inset(p(2)), t.bar, p(1));
+    }
+}
+
+/// The start page, or the empty space where a page is about to be.
+fn start(pen: &Pen, height: i32) {
+    let look = pen.look;
+    let (l, t, f) = (look.layout, look.theme, look.fonts);
+    let p = |v| px(v, l.scale);
+    let lit = |h: Hit| look.hover == h;
+    pen.fill(Rect { x: 0, y: l.chrome, w: l.width, h: height - l.chrome }, t.bar);
+    let Some(lines) = look.start else { return };
+    let x = l.field.x;
+    let (title, why) = look.greeting();
+    pen.text(title, Rect { x, y: l.chrome + p(32), w: l.width - x, h: p(40) }, f.title, t.ink, DT_LEFT);
+    if lines.is_empty() {
+        pen.text(why, Rect { x, y: l.chrome + p(76), w: l.width - x - p(16), h: p(28) }, f.text, t.soft, DT_LEFT);
+    }
+    for (i, (r, (name, host))) in l.items.iter().zip(lines).enumerate() {
+        let hot = lit(Hit::Item(i));
+        if hot {
+            pen.fill(Rect { x: r.x - p(10), w: r.w + p(20), ..*r }, t.hover);
         }
-        for (i, (r, (name, host))) in l.items.iter().zip(lines).enumerate() {
-            if lit(Hit::Item(i)) {
-                pen.fill(Rect { x: r.x - p(10), w: r.w + p(20), ..*r }, t.hover);
-            }
-            let side = (r.w / 3).min(p(190));
-            pen.text(name, Rect { w: r.w - side - p(12), ..*r }, f.text, t.ink, DT_LEFT);
-            pen.text(host, Rect { x: r.x + r.w - side, w: side, ..*r }, f.small, t.soft, DT_RIGHT);
-        }
+        let side = (r.w / 3).min(p(190));
+        pen.text(name, Rect { w: r.w - side - p(12), ..*r }, f.text, if hot { t.over } else { t.ink }, DT_LEFT);
+        pen.text(host, Rect { x: r.x + r.w - side, w: side, ..*r }, f.small, if hot { t.over } else { t.soft }, DT_RIGHT);
     }
 }
 
@@ -414,8 +508,105 @@ pub fn title<'a>(title: &'a str, url: &'a str) -> &'a str {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    const WIDTHS: [i32; 5] = [480, 639, 700, 1366, 3840];
+    /// 100% to 200%, then the largest text Windows offers on a 200% screen.
+    const SCALES: [i32; 5] = [96, 120, 144, 192, 432];
+
+    /// A window with three tabs, the last one open on the start page, and a notice.
+    pub fn sample<R>(width: i32, scale: i32, change: impl FnOnce(&mut Look), f: impl FnOnce(&Look) -> R) -> R {
+        let (layout, fonts) = (Layout::new(px(width, scale), scale, 3, true, 1, true), Fonts::new(scale));
+        let start = [("HASTE Collective".to_string(), "haste.it".to_string())];
+        let tabs = [("Posta in arrivo", 7), ("Una radio dal titolo molto lungo, che non ci sta", 9), (NEW_TAB, 4)];
+        let mut look = Look {
+            layout: &layout, theme: DARK, fonts: &fonts, tabs: tabs.map(|(title, id)| TabLook { id, title, icon: None, resting: false, audio: false, muted: false }).into(),
+            active: 2, hover: Hit::None, down: Hit::None, ring: Hit::None, back: false, forward: true, progress: 0, url: "", pending: false, warn: false, zoom: 110, starred: false, editing: false,
+            memory: "1234 MB", notice: "Preferiti aggiunti: 3.", maximised: false, focused: true, private: false, start: Some(&start),
+        };
+        change(&mut look);
+        f(&look)
+    }
+
+    /// The colours of two of Windows' own contrast themes: hcblack.theme and hcwhite.theme.
+    fn contrast(light: bool) -> Theme {
+        system(|i| rgb(match (i, light) {
+            (COLOR_WINDOW, false) => 0x202020, (COLOR_WINDOWTEXT, false) => 0xffffff, (COLOR_HIGHLIGHT, false) => 0x8ee3f0, (COLOR_HIGHLIGHTTEXT, false) => 0x263b50, (_, false) => 0xa6a6a6,
+            (COLOR_WINDOW, _) => 0xfffaef, (COLOR_WINDOWTEXT, _) => 0x3d3d3d, (COLOR_HIGHLIGHT, _) => 0x903909, (COLOR_HIGHLIGHTTEXT, _) => 0xfff5e3, _ => 0x676767,
+        }))
+    }
+
+    /// Draws the window at each scale and in each theme. With HASTE_PICTURES=<folder> the pictures stay there, to be looked at.
+    #[test]
+    fn pictures() {
+        let save = std::env::var("HASTE_PICTURES").ok();
+        let mut shots: Vec<(String, i32, i32, Theme, Hit)> = [96, 120, 144, 192].map(|s| (format!("scala-{}", s * 100 / 96), 700, s, DARK, Hit::Tab(1))).into();
+        for (name, theme) in [("chiaro", LIGHT), ("privata", PRIVATE), ("contrasto-scuro", contrast(false)), ("contrasto-chiaro", contrast(true))] {
+            for (n, ring) in [Hit::Tab(2), Hit::Tab(0), Hit::Menu, Hit::CloseNotice, Hit::Item(0)].into_iter().enumerate() {
+                shots.push((format!("{name}-{n}"), 700, 96, theme, ring));
+            }
+        }
+        shots.push(("testo-225".into(), 700, 216, LIGHT, Hit::Reload));
+        for (name, width, scale, theme, ring) in shots {
+            let (w, h) = (px(width, scale), px(260, scale));
+            let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+            unsafe {
+                let (dc, mut data) = (CreateCompatibleDC(None), std::ptr::null_mut());
+                let sheet = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut data, None, 0).unwrap();
+                SelectObject(dc, sheet.into());
+                sample(width, scale, |l| {
+                    (l.theme, l.ring, l.hover) = (theme, ring, Hit::Tab(1));
+                    (l.tabs[0].resting, l.tabs[1].audio) = (true, true);
+                }, |look| draw(dc, h, look));
+                let _ = GdiFlush();
+                let bytes = std::slice::from_raw_parts(data as *const u8, (w * h * 4) as usize);
+                let at = sample(width, scale, |_| {}, |l| l.layout.rect(ring)).unwrap();
+                let i = ((at.y * w + at.x + 1) * 4) as usize;
+                assert_eq!([bytes[i + 2], bytes[i + 1], bytes[i]].map(u32::from), [theme.red.0 & 255, theme.red.0 >> 8 & 255, theme.red.0 >> 16], "{name}: no ring");
+                if let Some(dir) = &save {
+                    let mut file = [b"BM".as_slice(), &(54 + bytes.len() as u32).to_le_bytes(), &[0; 4], &54u32.to_le_bytes()].concat();
+                    file.extend_from_slice(std::slice::from_raw_parts(&info.bmiHeader as *const _ as *const u8, 40));
+                    file.extend_from_slice(bytes);
+                    std::fs::write(format!("{dir}/{name}.bmp"), file).unwrap();
+                }
+                let _ = DeleteDC(dc);
+                let _ = DeleteObject(sheet.into());
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_cut_or_covered_at_any_scale() {
+        for scale in SCALES {
+            let fonts = Fonts::new(scale);
+            let tall = |f: HFONT| unsafe {
+                let (dc, mut m) = (CreateCompatibleDC(None), TEXTMETRICW::default());
+                SelectObject(dc, f.into());
+                let _ = GetTextMetricsW(dc, &mut m);
+                let _ = DeleteDC(dc);
+                m.tmHeight
+            };
+            for width in WIDTHS {
+                let l = Layout::new(px(width, scale), scale, 5, true, 3, true);
+                assert!(tall(fonts.text) <= l.edit.h && tall(fonts.text) <= l.strip && tall(fonts.title) <= px(40, scale) && tall(fonts.small) <= l.items[0].h, "{scale}");
+                let least = px(24, scale);
+                for (h, r) in &l.parts {
+                    assert!(r.w >= least && r.h >= least, "{h:?} is {}x{} at {scale}", r.w, r.h);
+                }
+                assert!(l.tabs.iter().chain(&l.items).all(|r| r.w >= least && r.h >= least) && l.close_of(0).w >= least);
+                // The star, the zoom and the lock lie on the field; nothing else may touch.
+                let all: Vec<_> = l.parts.iter().filter(|p| !matches!(p.0, Hit::Star | Hit::Zoom | Hit::Lock)).map(|p| p.1).chain(l.tabs.iter().copied()).chain(l.items.iter().copied()).collect();
+                for (i, a) in all.iter().enumerate() {
+                    for b in &all[i + 1..] {
+                        assert!(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, "{a:?} {b:?} at {scale}");
+                    }
+                }
+                let [star, zoom, lock] = [Hit::Star, Hit::Zoom, Hit::Lock].map(|h| l.rect(h).unwrap());
+                assert!(lock.x + lock.w <= l.edit.x && l.edit.x + l.edit.w <= zoom.x && zoom.x + zoom.w <= star.x && star.x + star.w <= l.field.x + l.field.w);
+            }
+        }
+    }
 
     #[test]
     fn everything_fits_at_any_size() {
@@ -459,6 +650,14 @@ mod tests {
                 assert!(ratio(t.soft, back) >= 4.5, "{:x} on {:x}: {}", t.soft.0, back.0, ratio(t.soft, back));
             }
             assert!(ratio(t.red, t.field) >= 3.0 && ratio(t.red, t.bar) >= 3.0);
+            // The cross of a tab pointed at, and the star of a saved page.
+            assert!(ratio(t.soft, t.press) >= 3.0 && ratio(t.over, t.press) >= 4.5 && ratio(t.over, t.hover) >= 4.5 && ratio(t.red, t.hover) >= 3.0);
+        }
+        // The ring is drawn in two colours: on anything it may lie on, one of them is seen.
+        for t in [DARK, LIGHT, PRIVATE, contrast(false), contrast(true)] {
+            for back in [t.strip, t.bar, t.field, t.hover, t.ink] {
+                assert!(ratio(t.red, back).max(ratio(t.bar, back)) >= 3.0, "{:x}", back.0);
+            }
         }
     }
 }

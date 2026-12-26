@@ -36,6 +36,8 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\HASTE Browser`, ed eliminando 
 
 Le scorciatoie sono quelle di Chrome ed Edge. `Maiusc+Esc` apre la pagina Memoria.
 
+Si usa tutto anche senza mouse: `F6` passa dalla pagina alle schede, alla barra e di nuovo alla pagina (`Maiusc+F6` al contrario), le frecce si muovono lì dentro, `Invio` o `Spazio` premono, `Esc` torna alla pagina, `F10` apre il menu. L'indirizzo è `Ctrl+L`. Schede e pulsanti hanno un nome per i lettori di schermo; la finestra segue i temi a contrasto e la dimensione del testo scelti in Windows.
+
 <!-- misure -->
 
 ## Limiti
@@ -48,7 +50,7 @@ Le scorciatoie sono quelle di Chrome ed Edge. `Maiusc+Esc` apre la pagina Memori
 - **Il testo scritto** in componenti che il sito tiene chiusi (rari) non si vede: quella scheda potrebbe essere scaricata lo stesso.
 - **La sessione salvata** è quella della prima finestra; quelle aperte con Ctrl+N non vengono riprese.
 - **Le password** si possono salvare ma non rivedere né importare.
-- **Schede e pulsanti non parlano ai lettori di schermo**; barra, menu e pagine sì.
+- **I lettori di schermo** trovano nomi, stati e comandi di schede e pulsanti (provato con UI Automation), ma il campo dell'indirizzo non dice ancora il suo nome, e nessuno ha ancora usato la finestra ascoltandola.
 - Solo in italiano, solo Windows x64. L'EXE non è firmato.
 
 ## Prove
@@ -56,6 +58,7 @@ Le scorciatoie sono quelle di Chrome ed Edge. `Maiusc+Esc` apre la pagina Memori
 ```powershell
 cargo test
 node tests\e2e.mjs target\release\haste-browser.exe     # il browser vero, senza usare mouse e tastiera
+powershell -File tests\a11y.ps1 -Exe target\release\haste-browser.exe   # nomi, tastiera e lettore di schermo
 powershell -File tests\memory.ps1 -Kind haste -Exe target\release\haste-browser.exe
 ```
 

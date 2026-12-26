@@ -13,7 +13,10 @@ The look is HASTE's own (haste.it): near-black ink, warm paper, one red, square 
 
 A test (`paint::tests::colours`) keeps text at 7:1, quiet text at 4.5:1 and red at 3:1 on every surface.
 
-- **Red means now:** the field being edited, a page on its way, a warning, a saved page. Never decoration.
+- **Red means now:** the field being edited, the part that has the keyboard, a page on its way, a warning, a saved page. Never decoration.
+- **The keyboard's ring** is 2 px of red with 1 px of the bar's colour inside it: whatever is underneath, one of the two stands out at 3:1.
+- **In a Windows contrast theme** only its own colours are used, private windows included, and the open tab takes the selection's colours.
+- **Larger text** (Windows' setting) enlarges the whole window with it, so nothing is cut.
 - **A private window is oxblood in both themes**, so it is never taken for a normal one.
 - **Type:** Segoe UI 14 for everything, 12 for quiet facts, 26 semibold for a page's one heading.
 - **Icons:** Segoe Fluent Icons, the ones Windows itself uses. Nothing else.
