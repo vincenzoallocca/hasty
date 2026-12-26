@@ -44,15 +44,15 @@ Si usa tutto anche senza mouse: `F6` passa dalla pagina alle schede, alla barra 
 
 ## Quanta memoria usa
 
-Una sola misura, il 26 dicembre 2026, su un PC con Windows 11 e 8 GB: memoria privata di tutti i processi, profili nuovi, le stesse quattro pagine (`tests\memory.ps1`).
+Misurata il 26 dicembre 2026 su un PC con Windows 11 e 8 GB: memoria privata di tutti i processi, profili nuovi, le stesse quattro pagine (`tests\memory.ps1`). Una seconda misura, con una compilazione in corso, si scosta di meno del 6%.
 
 | | HASTE Browser | Chrome |
 |---|---|---|
-| Finestra vuota | 3 MB | 340 MB |
-| 4 pagine aperte | 400 MB | 397 MB |
-| Riaperto con le stesse 4 schede | 200 MB | non misurato |
+| Finestra vuota | 3 MB | 358 MB |
+| 4 pagine aperte | 390 MB | 406 MB |
+| Riaperto con le stesse 4 schede | 202 MB | non misurato |
 
-Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderne tre su quattro le ferma, ma da solo ha liberato appena 6 MB. L'EXE pesa 967 KB.
+Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderne tre su quattro le ferma, ma da solo ha liberato appena 4 MB. L'EXE pesa 967 KB.
 
 ## Limiti
 
