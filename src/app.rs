@@ -1,0 +1,1412 @@
+//! The window, its tabs, and what each command does.
+//!
+//! One thread, one `App`. Windows and the engine may call back in while they are being called,
+//! so no `RefCell` borrow is ever held across a call to either of them.
+
+use crate::{
+    engine::{self, Controller, Env, Opener, View},
+    pages,
+    paint::{self, px, Fonts, Hit, Icon, Layout, Look, TabLook, Theme},
+    rules::{self, Cmd, Rest},
+    shield,
+    store::{self, Page, Session, Settings, Store},
+    Args,
+};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+use windows::{
+    core::{implement, w, Error, Interface, Result, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::{Com::*, LibraryLoader::*, ProcessStatus::*, SystemInformation::*, Threading::*},
+        UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*},
+    },
+};
+
+thread_local!(static APP: OnceCell<&'static App> = const { OnceCell::new() });
+
+pub fn app() -> &'static App {
+    APP.with(|a| *a.get().expect("the window exists"))
+}
+
+/// Work that must wait until the engine's or the system's callback has returned.
+pub enum Later { Do(Cmd), Close(u32), EngineGone }
+
+const WM_LATER: u32 = WM_APP + 1;
+const SAVE: usize = 1;
+const TICK: usize = 2;
+
+#[derive(Default)]
+struct Tab {
+    id: u32,
+    page: Page,
+    icon: Option<Icon>,
+    engine: Option<(Controller, View)>,
+    opening: bool,
+    asleep: bool,
+    typed: bool,
+    audio: bool,
+    muted: bool,
+    back: bool,
+    forward: bool,
+    progress: u8,
+    hidden: Option<Instant>,
+}
+
+pub struct App {
+    hwnd: HWND,
+    edit: HWND,
+    tip: HWND,
+    args: Args,
+    first: bool,
+    store: Store,
+    settings: RefCell<Settings>,
+    bookmarks: RefCell<Vec<Page>>,
+    tabs: RefCell<Vec<Tab>>,
+    closed: RefCell<Vec<Page>>,
+    active: Cell<usize>,
+    next: Cell<u32>,
+    env: RefCell<Option<Env>>,
+    layout: RefCell<Layout>,
+    fonts: RefCell<Fonts>,
+    theme: Cell<Theme>,
+    field: Cell<HBRUSH>,
+    hover: Cell<Hit>,
+    down: Cell<Hit>,
+    dragged: Cell<bool>,
+    editing: Cell<bool>,
+    full: Cell<bool>,
+    placed: Cell<WINDOWPLACEMENT>,
+    memory: RefCell<String>,
+    notice: RefCell<String>,
+    start: RefCell<Vec<Page>>,
+    bad: RefCell<HashSet<String>>,
+    later: RefCell<VecDeque<Later>>,
+    words: Arc<Mutex<Vec<String>>>,
+    shielded: Cell<bool>,
+}
+
+/// The menu, in order; an empty name is a line. The place in the list is the command's number.
+const MENU: &[(Cmd, &str)] = &[
+    (Cmd::NewTab, "Nuova scheda\tCtrl+T"), (Cmd::NewWindow, "Nuova finestra\tCtrl+N"), (Cmd::PrivateWindow, "Nuova finestra privata\tCtrl+Maiusc+N"),
+    (Cmd::ReopenTab, "Riapri scheda chiusa\tCtrl+Maiusc+T"), (Cmd::Find, ""),
+    (Cmd::Bookmarks, "Preferiti\tCtrl+Maiusc+O"), (Cmd::History, "Cronologia\tCtrl+H"), (Cmd::Downloads, "Download\tCtrl+J"), (Cmd::Find, ""),
+    (Cmd::Mute, "Audio della scheda\tCtrl+Maiusc+M"), (Cmd::SleepOthers, "Sospendi le altre schede"), (Cmd::Memory, "Memoria\tMaiusc+Esc"), (Cmd::Find, ""),
+    (Cmd::Print, "Stampa…\tCtrl+P"), (Cmd::FullScreen, "Schermo intero\tF11"), (Cmd::DevTools, "Strumenti di sviluppo\tF12"), (Cmd::Settings, "Impostazioni\tCtrl+,"), (Cmd::Find, ""),
+    (Cmd::Quit, "Esci\tCtrl+Maiusc+Q"),
+];
+const MENU_ID: usize = 100;
+/// Windows' own completion list (CLSID_AutoComplete).
+const AUTOCOMPLETE: windows::core::GUID = windows::core::GUID::from_u128(0x00bb2763_6a77_11d0_a535_00c04fd7d062);
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+pub fn run(args: Args) -> Result<()> {
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let base = args.data.clone().unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into())).join("HASTE Browser")
+        });
+        let store = Store::open(base.join("profili").join(&args.profile)).map_err(|e| Error::new(E_FAIL, format!("La cartella dei dati non si apre: {e}")))?;
+        // Only the first window of a profile owns its session.
+        let lock: String = store.dir.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+        let _owner = CreateMutexW(None, false, &HSTRING::from(format!("Local\\haste-{}", lock.to_lowercase())))?;
+        let first = GetLastError() != ERROR_ALREADY_EXISTS && !args.private;
+
+        let module: HINSTANCE = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(window),
+            hInstance: module,
+            hIcon: LoadIconW(Some(module), PCWSTR(1 as _))?,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: w!("HasteBrowser"),
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+        dark_menus();
+        let hwnd = CreateWindowExW(Default::default(), class.lpszClassName, w!("HASTE Browser"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(module), None)?;
+        let scale = GetDpiForWindow(hwnd) as i32;
+        let edit = CreateWindowExW(Default::default(), w!("EDIT"), None, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, Some(hwnd), Some(HMENU(1 as _)), Some(module), None)?;
+        SendMessageW(edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Cerca o scrivi un indirizzo").as_ptr() as isize)));
+        let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WS_POPUP | WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), 0, 0, 0, 0, Some(hwnd), None, Some(module), None)?;
+
+        let settings: Settings = store.load("impostazioni.json");
+        let bookmarks: Vec<Page> = store.load("preferiti.json");
+        let session: Session = if first { store.load("sessione.json") } else { Session::default() };
+        let theme = paint::theme(args.private);
+        let a: &'static App = Box::leak(Box::new(App {
+            hwnd, edit, tip, first, store,
+            settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
+            tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
+            layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), dragged: Cell::new(false), editing: Cell::new(false), full: Cell::new(false), placed: Default::default(),
+            memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), later: Default::default(),
+            words: Default::default(), shielded: Cell::new(false), args,
+        }));
+        APP.with(|slot| { let _ = slot.set(a); });
+
+        SendMessageW(edit, WM_SETFONT, Some(WPARAM(a.fonts.borrow().text.0 as usize)), None);
+        let _ = SetWindowSubclass(edit, Some(address), 1, 0);
+        a.suggestions()?;
+        let mut tool = TTTOOLINFOW { cbSize: size_of::<TTTOOLINFOW>() as u32, uFlags: TTF_SUBCLASS | TTF_IDISHWND, hwnd, uId: hwnd.0 as usize, lpszText: PWSTR(-1isize as _), ..Default::default() };
+        SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&mut tool as *mut _ as isize)));
+        a.frame();
+
+        let mut open: Vec<Page> = if a.settings.borrow().restore { session.tabs } else { Vec::new() };
+        let mut active = session.active.min(open.len().saturating_sub(1));
+        for word in &a.args.open {
+            if let Some(url) = a.resolve(word) {
+                open.push(Page { url, ..Default::default() });
+                active = open.len() - 1;
+            }
+        }
+        if open.is_empty() {
+            open.push(Page::default());
+        }
+        a.tabs.borrow_mut().extend(open.into_iter().map(|page| Tab { id: a.number(), page, hidden: Some(Instant::now()), ..Default::default() }));
+        a.active.set(active);
+
+        let mut how = SW_SHOWDEFAULT;
+        if let Some([l, t, r, b, max]) = session.window {
+            let area = RECT { left: l, top: t, right: r, bottom: b };
+            // A screen may have been unplugged since.
+            if !MonitorFromRect(&area, MONITOR_DEFAULTTONULL).is_invalid() {
+                let _ = SetWindowPos(hwnd, None, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if max == 1 {
+                how = SW_SHOWMAXIMIZED;
+            }
+        }
+        a.arrange();
+        let _ = ShowWindow(hwnd, how);
+        a.select(active);
+        engine::start(&base.join("motore")).map_err(|e| Error::new(e.code(), format!("Manca il motore web WebView2 di Microsoft, che fa parte di Windows 11. Si reinstalla da go.microsoft.com/fwlink/p/?LinkId=2124703\n\n{}", e.message())))?;
+        SetTimer(Some(hwnd), TICK, 10_000, None);
+
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) && (m.hwnd == hwnd || m.hwnd == edit) {
+                if let Some(cmd) = engine::keys(m.wParam.0 as u32) {
+                    a.run(cmd);
+                    continue;
+                }
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        Ok(())
+    }
+}
+
+/// Popup menus follow the dark theme only through this unnamed function, in uxtheme since 1903.
+unsafe fn dark_menus() {
+    if let Ok(ux) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) {
+        if let Some(f) = GetProcAddress(ux, windows::core::PCSTR(135 as _)) {
+            let set: extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            set(1);
+        }
+    }
+}
+
+impl App {
+    fn number(&self) -> u32 {
+        self.next.replace(self.next.get() + 1)
+    }
+    pub fn env(&self) -> Option<Env> {
+        self.env.borrow().clone()
+    }
+    fn resolve(&self, text: &str) -> Option<String> {
+        rules::resolve(text, &self.settings.borrow().search)
+    }
+    /// Changes tab `id`, if it is still there, and says whether it is the one on screen.
+    fn tab<R>(&self, id: u32, f: impl FnOnce(&mut Tab) -> R) -> Option<(R, bool)> {
+        let mut tabs = self.tabs.borrow_mut();
+        let i = tabs.iter().position(|t| t.id == id)?;
+        Some((f(&mut tabs[i]), i == self.active.get()))
+    }
+    fn current(&self) -> u32 {
+        self.tabs.borrow().get(self.active.get()).map_or(0, |t| t.id)
+    }
+    fn view(&self) -> Option<View> {
+        self.tabs.borrow().get(self.active.get())?.engine.as_ref().map(|e| e.1.clone())
+    }
+    fn controller(&self) -> Option<Controller> {
+        self.tabs.borrow().get(self.active.get())?.engine.as_ref().map(|e| e.0.clone())
+    }
+    fn url(&self) -> String {
+        self.tabs.borrow().get(self.active.get()).map_or(String::new(), |t| t.page.url.clone())
+    }
+
+    pub fn later(&self, what: Later) {
+        self.later.borrow_mut().push_back(what);
+        let _ = unsafe { PostMessageW(Some(self.hwnd), WM_LATER, WPARAM(0), LPARAM(0)) };
+    }
+
+    pub fn notice(&self, text: &str) {
+        *self.notice.borrow_mut() = text.into();
+        self.arrange();
+    }
+
+    fn redraw(&self) {
+        let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
+    }
+
+    fn save_soon(&self) {
+        unsafe { SetTimer(Some(self.hwnd), SAVE, 1500, None) };
+    }
+
+    fn save_session(&self) {
+        if !self.first {
+            return;
+        }
+        let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let known = unsafe { GetWindowPlacement(self.hwnd, &mut place) }.is_ok();
+        let r = place.rcNormalPosition;
+        let session = {
+            let tabs = self.tabs.borrow();
+            Session {
+                tabs: tabs.iter().filter(|t| !t.page.url.is_empty()).map(|t| t.page.clone()).collect(),
+                active: tabs.iter().take(self.active.get()).filter(|t| !t.page.url.is_empty()).count(),
+                window: known.then_some([r.left, r.top, r.right, r.bottom, (place.showCmd == SW_SHOWMAXIMIZED.0 as u32) as i32]),
+            }
+        };
+        self.keep(self.store.save("sessione.json", &session));
+    }
+
+    /// Says so when something could not be written.
+    fn keep(&self, done: std::io::Result<()>) {
+        if let Err(e) = done {
+            self.notice(&format!("Non riesco a salvare su disco: {e}"));
+        }
+    }
+
+    // ---- What the engine reports ----
+
+    pub fn engine_ready(&self, env: Result<Env>) {
+        match env {
+            Ok(env) => {
+                *self.env.borrow_mut() = Some(env);
+                self.wake(self.current());
+            }
+            Err(e) => self.notice(&format!("Il motore web non parte: {}", e.message())),
+        }
+    }
+
+    pub fn tab_ready(&self, id: u32, made: Result<(Controller, View)>, popup: bool) {
+        let (ctl, view) = match made {
+            Ok(x) => x,
+            Err(e) => {
+                self.tab(id, |t| (t.opening, t.progress) = (false, 0));
+                return self.notice(&format!("La scheda non si apre: {}", e.message()));
+            }
+        };
+        let Some((url, front)) = self.tab(id, |t| {
+            t.opening = false;
+            t.engine = Some((ctl.clone(), view.clone()));
+            t.page.url.clone()
+        }) else {
+            // Closed while it was being made.
+            let _ = unsafe { ctl.Close() };
+            return;
+        };
+        let settings = self.settings.borrow().clone();
+        let done = engine::apply(&view, &settings);
+        if done.is_err() {
+            self.notice("Questa versione di WebView2 è troppo vecchia: alcune protezioni non sono attive.");
+        }
+        if !self.shielded.replace(true) {
+            match shield::write(&self.store.dir) {
+                Ok(dir) => { let _ = engine::shield(&view, &dir, settings.block_ads); }
+                Err(e) => self.keep(Err(e)),
+            }
+        }
+        engine::show(&ctl, front && !self.minimised());
+        self.arrange();
+        if !popup {
+            let _ = engine::navigate(&view, &url);
+        }
+        if front && !self.editing.get() {
+            let _ = unsafe { ctl.MoveFocus(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+        }
+    }
+
+    pub fn on_address(&self, id: u32, url: String) {
+        if url == "about:blank" {
+            return;
+        }
+        if let Some((_, true)) = self.tab(id, |t| t.page.url = url) {
+            self.show_address();
+        }
+        self.save_soon();
+        self.redraw();
+    }
+
+    pub fn on_moves(&self, id: u32, back: bool, forward: bool) {
+        self.tab(id, |t| (t.back, t.forward) = (back, forward));
+        self.redraw();
+    }
+
+    pub fn on_title(&self, id: u32, title: String) {
+        if let Some((_, true)) = self.tab(id, |t| t.page.title = title) {
+            self.name_window();
+        }
+        self.save_soon();
+        self.redraw();
+    }
+
+    pub fn on_progress(&self, id: u32, step: u8) {
+        self.tab(id, |t| {
+            t.progress = step;
+            if step == 1 {
+                (t.asleep, t.typed) = (false, false);
+            }
+        });
+        self.redraw();
+    }
+
+    pub fn on_loaded(&self, id: u32, ok: bool) {
+        let page = self.tab(id, |t| {
+            t.progress = 0;
+            t.page.at = store::now();
+            t.page.clone()
+        });
+        if let Some((page, _)) = page {
+            let web = page.url.starts_with("http://") || page.url.starts_with("https://");
+            if ok && web && !self.args.private && self.settings.borrow().history {
+                self.keep(self.store.add_visit(&page));
+            }
+        }
+        self.redraw();
+    }
+
+    pub fn on_audio(&self, id: u32, on: bool) {
+        self.tab(id, |t| t.audio = on);
+        self.redraw();
+    }
+
+    pub fn on_icon(&self, id: u32, png: Option<IStream>) {
+        let icon = png.and_then(|p| paint::icon(&p, px(16, self.scale())).ok());
+        self.tab(id, |t| t.icon = icon);
+        self.redraw();
+    }
+
+    pub fn on_bad_certificate(&self, url: &str) {
+        self.bad.borrow_mut().insert(rules::host(url).to_string());
+        self.redraw();
+    }
+
+    pub fn on_asleep(&self, id: u32, ok: bool, typed: bool) {
+        self.tab(id, |t| {
+            // It may have come back to the front meanwhile.
+            t.asleep = ok && t.hidden.is_some();
+            t.typed = typed;
+        });
+        self.redraw();
+    }
+
+    pub fn on_full_screen(&self, id: u32, on: bool) {
+        if id == self.current() {
+            self.full_screen(on);
+        }
+    }
+
+    pub fn open_from_page(&self, id: u32, opener: Opener) {
+        let at = self.tabs.borrow().iter().position(|t| t.id == id).map_or(0, |i| i + 1);
+        let new = self.number();
+        self.tabs.borrow_mut().insert(at, Tab { id: new, opening: true, progress: 1, ..Default::default() });
+        self.select(at);
+        if let Some(env) = self.env() {
+            if let Err(e) = engine::open(&env, self.hwnd, new, &self.args.profile, self.args.private, Some(opener)) {
+                self.tab_ready(new, Err(e), true);
+            }
+        }
+    }
+
+    // ---- Tabs ----
+
+    /// Gives tab `id` its page area, when it has an address and no page yet.
+    fn wake(&self, id: u32) {
+        let Some(env) = self.env() else { return };
+        let needed = self.tab(id, |t| {
+            let needed = t.engine.is_none() && !t.opening && !t.page.url.is_empty();
+            if needed {
+                (t.opening, t.progress) = (true, 1);
+            }
+            needed
+        });
+        if let Some((true, _)) = needed {
+            if let Err(e) = engine::open(&env, self.hwnd, id, &self.args.profile, self.args.private, None) {
+                self.tab_ready(id, Err(e), false);
+            }
+        }
+    }
+
+    fn select(&self, i: usize) {
+        let i = i.min(self.tabs.borrow().len().saturating_sub(1));
+        self.active.set(i);
+        let mut hide = Vec::new();
+        let (id, shown, blank) = {
+            let mut tabs = self.tabs.borrow_mut();
+            for (n, t) in tabs.iter_mut().enumerate() {
+                if n != i && t.hidden.is_none() {
+                    t.hidden = Some(Instant::now());
+                    hide.extend(t.engine.as_ref().map(|e| e.0.clone()));
+                }
+            }
+            let t = &mut tabs[i];
+            (t.hidden, t.asleep) = (None, false);
+            (t.id, t.engine.as_ref().map(|e| e.0.clone()), t.page.url.is_empty() && !t.opening)
+        };
+        if blank {
+            self.fill_start();
+        }
+        // The new page shows before the old one goes, so nothing flashes between them.
+        self.arrange();
+        if let Some(c) = &shown {
+            engine::show(c, !self.minimised());
+        }
+        for c in &hide {
+            engine::show(c, false);
+        }
+        self.editing.set(false);
+        self.show_address();
+        self.name_window();
+        unsafe {
+            if blank {
+                let _ = SetFocus(Some(self.edit));
+            } else if let Some(c) = shown {
+                let _ = c.MoveFocus(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            } else {
+                let _ = SetFocus(Some(self.hwnd));
+            }
+        }
+        self.wake(id);
+        self.save_soon();
+        self.redraw();
+    }
+
+    fn new_tab(&self, url: &str, at: usize) {
+        let page = Page { url: url.into(), ..Default::default() };
+        self.tabs.borrow_mut().insert(at, Tab { id: self.number(), page, ..Default::default() });
+        self.select(at);
+    }
+
+    fn close_tab(&self, i: usize) {
+        if i >= self.tabs.borrow().len() {
+            return;
+        }
+        let gone = self.tabs.borrow_mut().remove(i);
+        if let Some((c, _)) = &gone.engine {
+            let _ = unsafe { c.Close() };
+        }
+        if !gone.page.url.is_empty() {
+            let mut closed = self.closed.borrow_mut();
+            closed.push(gone.page.clone());
+            if closed.len() > 25 {
+                closed.remove(0);
+            }
+        }
+        let active = self.active.get();
+        if self.tabs.borrow().is_empty() {
+            let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            // Something to stand on until the window goes.
+            self.tabs.borrow_mut().push(Tab { id: self.number(), ..Default::default() });
+            self.active.set(0);
+        } else if i == active {
+            self.select(i);
+        } else {
+            if i < active {
+                self.active.set(active - 1);
+            }
+            self.arrange();
+            self.save_soon();
+        }
+    }
+
+    fn go(&self, url: &str) {
+        let id = self.current();
+        let view = self.view();
+        self.tab(id, |t| {
+            t.page = Page { url: url.into(), ..Default::default() };
+            t.icon = None;
+        });
+        self.editing.set(false);
+        self.show_address();
+        match view {
+            Some(v) => {
+                if engine::navigate(&v, url).is_err() {
+                    self.notice("Questo indirizzo non è valido.");
+                }
+            }
+            None => self.wake(id),
+        }
+        self.arrange();
+        self.focus_page();
+    }
+
+    fn focus_page(&self) {
+        unsafe {
+            match self.controller() {
+                Some(c) => { let _ = c.MoveFocus(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }
+                None => { let _ = SetFocus(Some(self.hwnd)); }
+            }
+        }
+    }
+
+    /// Opens one of the browser's own pages, going back to it when it is already open.
+    fn own(&self, name: &str) {
+        let url = format!("haste://{name}/");
+        let there = self.tabs.borrow().iter().position(|t| t.page.url == url);
+        match there {
+            Some(i) => {
+                self.select(i);
+                if let Some(v) = self.view() {
+                    let _ = unsafe { v.Reload() };
+                }
+            }
+            None if self.url().is_empty() => self.go(&url),
+            None => self.new_tab(&url, self.active.get() + 1),
+        }
+    }
+
+    /// Puts to sleep, or unloads, the tabs nobody is looking at.
+    fn rest_tabs(&self, now: bool) {
+        let mut ram = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        let _ = unsafe { GlobalMemoryStatusEx(&mut ram) };
+        let after = self.settings.borrow().sleep_after;
+        let (mut sleep, mut drop) = (Vec::new(), Vec::new());
+        for t in self.tabs.borrow_mut().iter_mut() {
+            let (Some(since), Some((c, v))) = (t.hidden, &t.engine) else { continue };
+            let idle = since.elapsed().as_secs() / 60;
+            let next = if now && !t.audio && !t.asleep { Rest::Sleep } else { rules::rest(idle, t.asleep, t.audio, t.typed, ram.dwMemoryLoad, after) };
+            match next {
+                Rest::Keep => {}
+                Rest::Sleep => sleep.push((t.id, v.clone())),
+                Rest::Unload => {
+                    drop.push(c.clone());
+                    (t.engine, t.asleep, t.back, t.forward) = (None, false, false, false);
+                }
+            }
+        }
+        for (id, v) in sleep {
+            let _ = engine::sleep(id, &v);
+        }
+        for c in drop {
+            let _ = unsafe { c.Close() };
+        }
+    }
+
+    fn engine_gone(&self) {
+        *self.env.borrow_mut() = None;
+        self.shielded.set(false);
+        for t in self.tabs.borrow_mut().iter_mut() {
+            (t.engine, t.opening, t.asleep, t.audio, t.progress) = (None, false, false, false, 0);
+        }
+        self.notice("Il motore web si è chiuso: ricarico le schede.");
+        if let Some(base) = self.store.dir.ancestors().nth(2) {
+            if let Err(e) = engine::start(&base.join("motore")) {
+                self.notice(&format!("Il motore web non riparte: {}", e.message()));
+            }
+        }
+    }
+
+    // ---- Commands ----
+
+    pub fn run(&self, cmd: Cmd) {
+        let (i, n) = (self.active.get(), self.tabs.borrow().len());
+        match cmd {
+            Cmd::NewTab => self.new_tab("", i + 1),
+            Cmd::CloseTab => self.close_tab(i),
+            Cmd::ReopenTab => {
+                let page = self.closed.borrow_mut().pop();
+                if let Some(p) = page {
+                    self.new_tab(&p.url, i + 1);
+                }
+            }
+            Cmd::NextTab => self.select((i + 1) % n),
+            Cmd::PrevTab => self.select((i + n - 1) % n),
+            Cmd::GoTab(k) => if k < n { self.select(k) },
+            Cmd::LastTab => self.select(n - 1),
+            Cmd::NewWindow => self.window(false),
+            Cmd::PrivateWindow => self.window(true),
+            Cmd::Address => {
+                if self.full.get() {
+                    self.full_screen(false);
+                }
+                unsafe {
+                    let _ = SetFocus(Some(self.edit));
+                    SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                }
+            }
+            Cmd::Back => self.with(|v| unsafe { v.GoBack() }),
+            Cmd::Forward => self.with(|v| unsafe { v.GoForward() }),
+            Cmd::Reload => self.with(|v| unsafe { v.Reload() }),
+            Cmd::Stop => self.with(|v| unsafe { v.Stop() }),
+            Cmd::HardReload => if let Some(v) = self.view() { engine::hard_reload(&v) },
+            Cmd::Star => self.star(),
+            Cmd::History => self.own("cronologia"),
+            Cmd::Bookmarks => self.own("preferiti"),
+            Cmd::Settings => self.own("impostazioni"),
+            Cmd::Memory => self.own("memoria"),
+            Cmd::Downloads => match self.view() {
+                Some(v) => engine::downloads(&v),
+                None => self.notice("Apri prima una pagina: l'elenco dei download appartiene al motore web."),
+            },
+            Cmd::FullScreen => self.full_screen(!self.full.get()),
+            Cmd::DevTools => self.with(|v| unsafe { v.OpenDevToolsWindow() }),
+            Cmd::Print => self.with(|v| unsafe { v.ExecuteScript(w!("print()"), None) }),
+            Cmd::SleepOthers => {
+                self.rest_tabs(true);
+                self.redraw();
+            }
+            Cmd::Mute => if let Some(v) = self.view() {
+                let muted = engine::mute(&v);
+                self.tab(self.current(), |t| t.muted = muted);
+                self.redraw();
+            },
+            Cmd::Quit => { let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }; }
+            Cmd::Find => {}
+        }
+    }
+
+    fn with(&self, f: impl FnOnce(&View) -> Result<()>) {
+        if let Some(v) = self.view() {
+            let _ = f(&v);
+        }
+    }
+
+    /// Each window is its own small process: one that fails takes no other with it.
+    fn window(&self, private: bool) {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_default());
+        c.arg(if private { "--private" } else { "--new-window" }).arg(format!("--profile={}", self.args.profile));
+        if let Some(d) = &self.args.data {
+            c.arg(format!("--data={}", d.display()));
+        }
+        if let Err(e) = c.spawn() {
+            self.notice(&format!("La finestra non si apre: {e}"));
+        }
+    }
+
+    fn star(&self) {
+        let page = self.tabs.borrow()[self.active.get()].page.clone();
+        if page.url.is_empty() || page.url.starts_with("haste://") {
+            return;
+        }
+        self.change_bookmarks(|list| {
+            let before = list.len();
+            list.retain(|p| p.url != page.url);
+            if list.len() == before {
+                list.push(Page { at: store::now(), ..page });
+            }
+        });
+        self.redraw();
+    }
+
+    fn change_bookmarks(&self, f: impl FnOnce(&mut Vec<Page>)) {
+        // Another window may have changed the file since.
+        let mut list: Vec<Page> = self.store.load("preferiti.json");
+        f(&mut list);
+        let done = self.store.save("preferiti.json", &list);
+        *self.bookmarks.borrow_mut() = list;
+        self.keep(done);
+    }
+
+    fn fill_start(&self) {
+        let list = if self.args.private { Vec::new() } else {
+            let mut list: Vec<Page> = self.store.load("preferiti.json");
+            list.truncate(8);
+            let have: HashSet<String> = list.iter().map(|p| p.url.clone()).collect();
+            let recent = self.store.history();
+            list.extend(recent.into_iter().filter(|p| !have.contains(&p.url)).take(12 - list.len()));
+            list
+        };
+        *self.start.borrow_mut() = list;
+    }
+
+    pub fn own_page(&self, url: &str) -> (String, String) {
+        match rules::host(url) {
+            "cronologia" => pages::history(&if self.args.private { Vec::new() } else { self.store.history() }),
+            "preferiti" => pages::bookmarks(&self.store.load::<Vec<Page>>("preferiti.json")),
+            "memoria" => pages::memory(&self.usage()),
+            _ => pages::settings(&self.settings.borrow(), self.args.private),
+        }
+    }
+
+    fn usage(&self) -> pages::Usage {
+        let mut engine: Vec<(&'static str, usize, u64)> = Vec::new();
+        for (pid, kind) in self.env().map(|e| engine::processes(&e)).unwrap_or_default() {
+            let bytes = private_bytes(Some(pid));
+            match engine.iter_mut().find(|e| e.0 == kind) {
+                Some(e) => { e.1 += 1; e.2 += bytes; }
+                None => engine.push((kind, 1, bytes)),
+            }
+        }
+        let mut ram = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        let _ = unsafe { GlobalMemoryStatusEx(&mut ram) };
+        let tabs = self.tabs.borrow().iter().map(|t| {
+            let state = if t.engine.is_none() { "Non caricata" } else if t.asleep { "Sospesa" } else if t.hidden.is_some() { "In secondo piano" } else { "In uso" };
+            (t.id, paint::title(&t.page.title, &t.page.url).to_string(), state)
+        }).collect();
+        pages::Usage { shell: private_bytes(None), engine, tabs, free: ram.ullAvailPhys, total: ram.ullTotalPhys }
+    }
+
+    pub fn on_message(&self, id: u32, text: &str) {
+        let Ok(m) = serde_json::from_str::<serde_json::Value>(text) else { return };
+        let get = |k: &str| m[k].as_str().unwrap_or("").to_string();
+        let v = get("v");
+        match get("a").as_str() {
+            "set" => self.set(&get("k"), &v),
+            "forget" => {
+                let mut list = self.store.history();
+                list.retain(|p| p.url != v);
+                self.keep(self.store.write_history(&list));
+            }
+            "clear-history" => {
+                self.keep(self.store.write_history(&[]));
+                self.with(|v| unsafe { v.Reload() });
+            }
+            "clear-data" => self.with(engine::clear_data),
+            "unstar" => self.change_bookmarks(|l| l.retain(|p| p.url != v)),
+            "import" => self.import(),
+            "export" => self.export(),
+            "sleep-others" => {
+                self.rest_tabs(true);
+                self.notice("Le altre schede si stanno sospendendo; quelle con audio restano attive.");
+            }
+            "refresh" => self.with(|v| unsafe { v.Reload() }),
+            "go" => {
+                let at = self.tabs.borrow().iter().position(|t| t.id.to_string() == v);
+                if let Some(i) = at.filter(|_| id == self.current()) {
+                    self.select(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn set(&self, key: &str, value: &str) {
+        let on = value == "true";
+        {
+            let mut s = self.settings.borrow_mut();
+            match key {
+                "search" if store::SEARCH.iter().any(|e| e.1 == value) => s.search = value.into(),
+                "restore" => s.restore = on,
+                "history" => s.history = on,
+                "sleep_after" => s.sleep_after = value.parse().unwrap_or(s.sleep_after),
+                "block_ads" => s.block_ads = on,
+                "tracking" => s.tracking = value.parse().unwrap_or(s.tracking).clamp(0, 3),
+                "passwords" => s.passwords = on,
+                _ => return,
+            }
+        }
+        let s = self.settings.borrow().clone();
+        if !self.args.private {
+            self.keep(self.store.save("impostazioni.json", &s));
+        }
+        if let Some(v) = self.view() {
+            let _ = engine::apply(&v, &s);
+            if key == "block_ads" {
+                let _ = engine::shield(&v, &self.store.dir.join("scudo"), s.block_ads);
+            }
+        }
+    }
+
+    fn import(&self) {
+        let Some(path) = self.ask_file(false) else { return };
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let new = store::bookmarks_from_html(&String::from_utf8_lossy(&bytes));
+                let mut added = 0;
+                self.change_bookmarks(|list| {
+                    let mut have: HashSet<String> = list.iter().map(|p| p.url.clone()).collect();
+                    for p in new {
+                        if have.insert(p.url.clone()) {
+                            list.push(p);
+                            added += 1;
+                        }
+                    }
+                });
+                self.notice(&format!("Preferiti aggiunti: {added}."));
+                self.with(|v| unsafe { v.Reload() });
+            }
+            Err(e) => self.notice(&format!("Il file non si legge: {e}")),
+        }
+    }
+
+    fn export(&self) {
+        let list: Vec<Page> = self.store.load("preferiti.json");
+        if let Some(path) = self.ask_file(true) {
+            match store::write_whole(&path, store::bookmarks_to_html(&list).as_bytes()) {
+                Ok(()) => self.notice(&format!("Preferiti salvati in {}", path.display())),
+                Err(e) => self.keep(Err(e)),
+            }
+        }
+    }
+
+    fn ask_file(&self, save: bool) -> Option<PathBuf> {
+        unsafe {
+            let d: IFileDialog = CoCreateInstance(if save { &FileSaveDialog } else { &FileOpenDialog }, None, CLSCTX_INPROC_SERVER).ok()?;
+            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Preferiti (HTML)"), pszSpec: w!("*.html;*.htm") }]).ok()?;
+            d.SetDefaultExtension(w!("html")).ok()?;
+            if save {
+                d.SetFileName(w!("preferiti.html")).ok()?;
+            }
+            d.Show(Some(self.hwnd)).ok()?;
+            let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = name.to_string().ok();
+            CoTaskMemFree(Some(name.0 as _));
+            path.map(PathBuf::from)
+        }
+    }
+
+    // ---- The window ----
+
+    fn scale(&self) -> i32 {
+        unsafe { GetDpiForWindow(self.hwnd) as i32 }
+    }
+    fn minimised(&self) -> bool {
+        unsafe { IsIconic(self.hwnd).as_bool() }
+    }
+
+    fn frame(&self) {
+        unsafe {
+            let dark = BOOL(self.theme.get().dark as i32);
+            let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+            let _ = DwmExtendFrameIntoClientArea(self.hwnd, &MARGINS { cyTopHeight: 1, ..Default::default() });
+            let _ = SetWindowPos(self.hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
+    /// Puts every part where it belongs for the size the window has now.
+    fn arrange(&self) {
+        let mut r = RECT::default();
+        let _ = unsafe { GetClientRect(self.hwnd, &mut r) };
+        if r.right == 0 || self.minimised() {
+            return;
+        }
+        let notice = !self.notice.borrow().is_empty();
+        let blank = self.controller().is_none();
+        let items = if blank && self.url().is_empty() { self.start.borrow().len() } else { 0 };
+        let l = Layout::new(r.right, self.scale(), self.tabs.borrow().len(), notice, items);
+        let (e, full) = (l.edit, self.full.get());
+        let top = if full { 0 } else { l.chrome };
+        *self.layout.borrow_mut() = l;
+        unsafe {
+            let _ = MoveWindow(self.edit, e.x, e.y, e.w, e.h, true);
+            let _ = ShowWindow(self.edit, if full { SW_HIDE } else { SW_SHOWNA });
+            if let Some(c) = self.controller() {
+                let _ = c.SetBounds(RECT { left: 0, top, right: r.right, bottom: r.bottom });
+            }
+        }
+        self.redraw();
+    }
+
+    fn name_window(&self) {
+        let name = {
+            let tabs = self.tabs.borrow();
+            let Some(t) = tabs.get(self.active.get()) else { return };
+            format!("{} - HASTE Browser", paint::title(&t.page.title, &t.page.url))
+        };
+        let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) };
+    }
+
+    fn show_address(&self) {
+        if self.editing.get() {
+            return;
+        }
+        let url = self.url();
+        let _ = unsafe { SetWindowTextW(self.edit, &HSTRING::from(rules::pretty(&url))) };
+        self.redraw();
+    }
+
+    fn full_screen(&self, on: bool) {
+        if self.full.replace(on) == on {
+            return;
+        }
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+            if on {
+                let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                let _ = GetWindowPlacement(self.hwnd, &mut place);
+                self.placed.set(place);
+                let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut m);
+                let r = m.rcMonitor;
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW.0 as isize));
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+            } else {
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW.0 as isize);
+                let _ = SetWindowPlacement(self.hwnd, &self.placed.get());
+                self.frame();
+            }
+        }
+        self.arrange();
+    }
+
+    fn paint(&self) {
+        unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(self.hwnd, &mut ps);
+            let mut r = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut r);
+            let layout = self.layout.borrow();
+            let tabs = self.tabs.borrow();
+            let t = &tabs[self.active.get().min(tabs.len() - 1)];
+            // Under a page only the bar is drawn; the page covers the rest.
+            let height = if t.engine.is_some() { layout.chrome.min(r.bottom) } else { r.bottom };
+            if self.full.get() && t.engine.is_some() || height <= 0 || layout.width == 0 {
+                let _ = EndPaint(self.hwnd, &ps);
+                return;
+            }
+            let start: Option<Vec<(String, String)>> = (t.engine.is_none() && t.page.url.is_empty() && !t.opening)
+                .then(|| self.start.borrow().iter().map(|p| (paint::title(&p.title, &p.url).into(), rules::host(&p.url).into())).collect());
+            let look = Look {
+                layout: &layout, theme: self.theme.get(), fonts: &self.fonts.borrow(),
+                tabs: tabs.iter().map(|t| TabLook { title: paint::title(&t.page.title, &t.page.url), icon: t.icon.as_ref(), resting: t.asleep || t.engine.is_none() && !t.opening && !t.page.url.is_empty(), audio: t.audio, muted: t.muted }).collect(),
+                active: self.active.get(), hover: self.hover.get(), down: self.down.get(),
+                back: t.back, forward: t.forward, progress: t.progress, url: &t.page.url,
+                warn: self.bad.borrow().contains(rules::host(&t.page.url)),
+                starred: self.bookmarks.borrow().iter().any(|p| p.url == t.page.url),
+                editing: self.editing.get(), memory: &self.memory.borrow(), notice: &self.notice.borrow(),
+                maximised: IsZoomed(self.hwnd).as_bool(), focused: GetActiveWindow() == self.hwnd, private: self.args.private, start: start.as_deref(),
+            };
+            let back = CreateCompatibleDC(Some(dc));
+            let sheet = CreateCompatibleBitmap(dc, r.right, height);
+            let old = SelectObject(back, sheet.into());
+            paint::draw(back, height, &look);
+            let _ = BitBlt(dc, 0, 0, r.right, height, Some(back), 0, 0, SRCCOPY);
+            SelectObject(back, old);
+            let _ = DeleteObject(sheet.into());
+            let _ = DeleteDC(back);
+            let _ = EndPaint(self.hwnd, &ps);
+        }
+    }
+
+    fn hit(&self, l: LPARAM) -> Hit {
+        self.layout.borrow().hit(l.0 as i16 as i32, (l.0 >> 16) as i16 as i32, self.active.get())
+    }
+
+    fn point(&self, h: Hit) {
+        if self.hover.replace(h) != h {
+            unsafe { SendMessageW(self.tip, TTM_POP, None, None) };
+            self.redraw();
+        }
+    }
+
+    fn click(&self, h: Hit) {
+        match h {
+            Hit::CloseTab(i) => self.close_tab(i),
+            Hit::Plus => self.run(Cmd::NewTab),
+            Hit::Back => self.run(Cmd::Back),
+            Hit::Forward => self.run(Cmd::Forward),
+            Hit::Reload => {
+                let busy = self.tabs.borrow()[self.active.get()].progress > 0;
+                self.run(if busy { Cmd::Stop } else { Cmd::Reload });
+            }
+            Hit::Star => self.run(Cmd::Star),
+            Hit::Memory => self.run(Cmd::Memory),
+            Hit::Menu => self.menu(),
+            Hit::CloseNotice => self.notice(""),
+            Hit::Item(i) => {
+                let url = self.start.borrow().get(i).map(|p| p.url.clone());
+                if let Some(url) = url {
+                    self.go(&url);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn menu(&self) {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, (_, name)) in MENU.iter().enumerate() {
+                let kind = if name.is_empty() { MF_SEPARATOR } else { MF_STRING };
+                let _ = AppendMenuW(menu, kind, MENU_ID + i, &HSTRING::from(*name));
+            }
+            let l = self.layout.borrow().clone();
+            let mut at = POINT { x: l.width - px(6, l.scale), y: l.strip + px(40, l.scale) };
+            let _ = ClientToScreen(self.hwnd, &mut at);
+            let _ = TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_RIGHTBUTTON, at.x, at.y, None, self.hwnd, None);
+            let _ = DestroyMenu(menu);
+        }
+        self.point(Hit::None);
+    }
+
+    fn tip_text(&self) -> String {
+        match self.hover.get() {
+            Hit::Tab(i) => {
+                let tabs = self.tabs.borrow();
+                let Some(t) = tabs.get(i) else { return String::new() };
+                let state = if t.asleep { "\nSospesa: libera memoria" } else if t.engine.is_none() && !t.page.url.is_empty() { "\nSi carica quando la apri" } else { "" };
+                format!("{}\n{}{state}", paint::title(&t.page.title, &t.page.url), rules::pretty(&t.page.url))
+            }
+            Hit::CloseTab(_) => "Chiudi scheda (Ctrl+W)".into(),
+            Hit::Plus => "Nuova scheda (Ctrl+T)".into(),
+            Hit::Back => "Indietro (Alt+←)".into(),
+            Hit::Forward => "Avanti (Alt+→)".into(),
+            Hit::Reload => "Ricarica (Ctrl+R)".into(),
+            Hit::Star => "Aggiungi o togli dai preferiti (Ctrl+D)".into(),
+            Hit::Memory => "Memoria usata da finestra e motore".into(),
+            Hit::Menu => "Menu".into(),
+            _ => String::new(),
+        }
+    }
+
+    fn tick(&self) {
+        self.rest_tabs(false);
+        if self.minimised() {
+            return;
+        }
+        let engine: u64 = self.env().map(|e| engine::processes(&e)).unwrap_or_default().iter().map(|p| private_bytes(Some(p.0))).sum();
+        let text = format!("{} MB", (engine + private_bytes(None)) / 1_048_576);
+        if *self.memory.borrow() != text {
+            *self.memory.borrow_mut() = text;
+            self.redraw();
+        }
+    }
+
+    // ---- The address bar ----
+
+    fn suggestions(&self) -> Result<()> {
+        unsafe {
+            let auto: IAutoComplete2 = CoCreateInstance(&AUTOCOMPLETE, None, CLSCTX_INPROC_SERVER)?;
+            let list: IEnumString = Words { all: self.words.clone(), at: Mutex::new(0) }.into();
+            auto.Init(self.edit, &list.cast::<windows::core::IUnknown>()?, PCWSTR::null(), PCWSTR::null())?;
+            auto.SetOptions((ACO_AUTOSUGGEST.0 | ACO_UPDOWNKEYDROPSLIST.0 | ACO_WORD_FILTER.0) as u32)
+        }
+    }
+
+    fn start_editing(&self) {
+        if self.editing.replace(true) {
+            return;
+        }
+        let url = self.url();
+        if !self.args.private {
+            let mut words: Vec<String> = self.bookmarks.borrow().iter().map(|p| rules::pretty(&p.url).into()).collect();
+            let mut have: HashSet<String> = words.iter().cloned().collect();
+            words.extend(self.store.history().iter().map(|p| rules::pretty(&p.url).to_string()).filter(|w| have.insert(w.clone())).take(1000));
+            *self.words.lock().unwrap() = words;
+        }
+        unsafe {
+            let _ = SetWindowTextW(self.edit, &HSTRING::from(url));
+            let _ = PostMessageW(Some(self.edit), EM_SETSEL, WPARAM(0), LPARAM(-1));
+        }
+        self.redraw();
+    }
+
+    fn enter(&self) {
+        let mut text = [0u16; 8192];
+        let n = unsafe { GetWindowTextW(self.edit, &mut text) } as usize;
+        if let Some(url) = self.resolve(&String::from_utf16_lossy(&text[..n])) {
+            self.go(&url);
+        }
+    }
+}
+
+fn private_bytes(pid: Option<u32>) -> u64 {
+    unsafe {
+        let p = match pid {
+            Some(pid) => match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(p) => p,
+                Err(_) => return 0,
+            },
+            None => GetCurrentProcess(),
+        };
+        let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
+        let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let _ = GetProcessMemoryInfo(p, &mut m as *mut _ as *mut _, size);
+        if pid.is_some() {
+            let _ = CloseHandle(p);
+        }
+        m.PrivateUsage as u64
+    }
+}
+
+/// Past addresses for Windows' own completion list, which reads them from another thread.
+#[implement(IEnumString)]
+struct Words { all: Arc<Mutex<Vec<String>>>, at: Mutex<usize> }
+
+impl IEnumString_Impl for Words_Impl {
+    fn Next(&self, count: u32, out: *mut PWSTR, got: *mut u32) -> HRESULT {
+        let (all, mut at) = (self.all.lock().unwrap(), self.at.lock().unwrap());
+        let mut n = 0;
+        while n < count {
+            let Some(word) = all.get(*at) else { break };
+            let word = wide(word);
+            unsafe {
+                let copy = CoTaskMemAlloc(word.len() * 2) as *mut u16;
+                if copy.is_null() {
+                    break;
+                }
+                copy.copy_from_nonoverlapping(word.as_ptr(), word.len());
+                *out.add(n as usize) = PWSTR(copy);
+            }
+            *at += 1;
+            n += 1;
+        }
+        if !got.is_null() {
+            unsafe { *got = n };
+        }
+        if n == count { S_OK } else { S_FALSE }
+    }
+    fn Skip(&self, count: u32) -> HRESULT {
+        *self.at.lock().unwrap() += count as usize;
+        S_OK
+    }
+    fn Reset(&self) -> Result<()> {
+        *self.at.lock().unwrap() = 0;
+        Ok(())
+    }
+    fn Clone(&self) -> Result<IEnumString> {
+        Ok(Words { all: self.all.clone(), at: Mutex::new(*self.at.lock().unwrap()) }.into())
+    }
+}
+
+/// Enter and Esc in the address bar, and the first click that selects it all.
+extern "system" fn address(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    unsafe {
+        match m {
+            WM_KEYDOWN if w.0 == VK_RETURN.0 as usize => {
+                app().enter();
+                return LRESULT(0);
+            }
+            WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => {
+                app().editing.set(false);
+                app().show_address();
+                app().focus_page();
+                return LRESULT(0);
+            }
+            // The beep of a single-line field.
+            WM_CHAR if w.0 == 13 || w.0 == 27 => return LRESULT(0),
+            WM_LBUTTONDOWN if GetFocus() != h => {
+                let _ = SetFocus(Some(h));
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefSubclassProc(h, m, w, l)
+    }
+}
+
+extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let Some(a) = APP.with(|a| a.get().copied()) else { return unsafe { DefWindowProcW(h, m, w, l) } };
+    unsafe {
+        match m {
+            WM_PAINT => a.paint(),
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_SIZE => {
+                if let Some(c) = a.controller() {
+                    engine::show(&c, w.0 != SIZE_MINIMIZED as usize);
+                }
+                a.arrange();
+                a.save_soon();
+            }
+            WM_MOVE => {
+                if let Some(c) = a.controller() {
+                    let _ = c.NotifyParentWindowPositionChanged();
+                }
+                a.save_soon();
+            }
+            WM_ACTIVATE => {
+                a.redraw();
+                return DefWindowProcW(h, m, w, l);
+            }
+            WM_GETMINMAXINFO => {
+                let s = a.scale();
+                (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: px(480, s), y: px(320, s) };
+            }
+            WM_NCCALCSIZE if w.0 != 0 => {
+                let r = &mut (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
+                if a.full.get() {
+                    return LRESULT(0);
+                }
+                let top = r.top;
+                DefWindowProcW(h, m, w, l);
+                r.top = top + if IsZoomed(h).as_bool() { edge(a.scale()) } else { 0 };
+                return LRESULT(0);
+            }
+            WM_NCHITTEST => {
+                let base = DefWindowProcW(h, m, w, l);
+                if base.0 != HTCLIENT as isize {
+                    return base;
+                }
+                let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+                let _ = ScreenToClient(h, &mut p);
+                let layout = a.layout.borrow();
+                let hit = layout.hit(p.x, p.y, a.active.get());
+                let on = match hit {
+                    Hit::Min => HTMINBUTTON,
+                    Hit::Max => HTMAXBUTTON,
+                    Hit::Close => HTCLOSE,
+                    _ if p.y < edge(a.scale()) / 2 && !IsZoomed(h).as_bool() => HTTOP,
+                    Hit::None if p.y < layout.strip => HTCAPTION,
+                    _ => HTCLIENT,
+                };
+                return LRESULT(on as isize);
+            }
+            WM_NCMOUSEMOVE => {
+                a.point(caption(w));
+                let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: h, dwHoverTime: 0 });
+                return DefWindowProcW(h, m, w, l);
+            }
+            WM_NCLBUTTONDOWN if caption(w) != Hit::None => a.down.set(caption(w)),
+            WM_NCLBUTTONUP if caption(w) != Hit::None => {
+                if a.down.replace(Hit::None) == caption(w) {
+                    let max = if IsZoomed(h).as_bool() { SC_RESTORE } else { SC_MAXIMIZE };
+                    let cmd = match caption(w) { Hit::Min => SC_MINIMIZE, Hit::Max => max, _ => SC_CLOSE };
+                    let _ = PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0));
+                }
+            }
+            WM_MOUSEMOVE => {
+                let hit = a.hit(l);
+                if let (Hit::Tab(from), Hit::Tab(to)) = (a.down.get(), hit) {
+                    if from != to && w.0 & 1 != 0 {
+                        a.tabs.borrow_mut().swap(from, to);
+                        a.active.set(to);
+                        a.down.set(Hit::Tab(to));
+                        a.dragged.set(true);
+                        a.redraw();
+                    }
+                }
+                a.point(hit);
+                let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
+            }
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => a.point(Hit::None),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                let hit = a.hit(l);
+                a.down.set(hit);
+                SetCapture(h);
+                match hit {
+                    Hit::Tab(i) if i != a.active.get() => a.select(i),
+                    _ => a.redraw(),
+                }
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                let (down, hit) = (a.down.replace(Hit::None), a.hit(l));
+                if a.dragged.replace(false) {
+                    a.save_soon();
+                } else if down == hit {
+                    a.click(hit);
+                }
+                a.redraw();
+            }
+            WM_MBUTTONUP => {
+                if let Hit::Tab(i) | Hit::CloseTab(i) = a.hit(l) {
+                    a.close_tab(i);
+                }
+            }
+            WM_COMMAND => {
+                let (id, code) = (w.0 & 0xffff, (w.0 >> 16) as u32);
+                if l.0 == a.edit.0 as isize {
+                    if code == EN_SETFOCUS {
+                        a.start_editing();
+                    } else if code == EN_KILLFOCUS && a.editing.replace(false) {
+                        a.show_address();
+                    }
+                } else if let Some((cmd, name)) = MENU.get(id.wrapping_sub(MENU_ID)) {
+                    if !name.is_empty() {
+                        a.run(*cmd);
+                    }
+                }
+            }
+            WM_NOTIFY => {
+                let n = &mut *(l.0 as *mut NMTTDISPINFOW);
+                if n.hdr.hwndFrom == a.tip && n.hdr.code == TTN_GETDISPINFOW {
+                    thread_local!(static TEXT: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) });
+                    SendMessageW(a.tip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(px(420, a.scale()) as isize)));
+                    TEXT.with(|t| {
+                        *t.borrow_mut() = wide(&a.tip_text());
+                        n.lpszText = PWSTR(t.borrow_mut().as_mut_ptr());
+                    });
+                }
+            }
+            WM_CTLCOLOREDIT => {
+                let (dc, t) = (HDC(w.0 as _), a.theme.get());
+                SetTextColor(dc, t.ink);
+                SetBkColor(dc, t.field);
+                return LRESULT(a.field.get().0 as isize);
+            }
+            WM_TIMER if w.0 == SAVE => {
+                let _ = KillTimer(Some(h), SAVE);
+                a.save_session();
+            }
+            WM_TIMER if w.0 == TICK => a.tick(),
+            WM_LATER => {
+                let next = a.later.borrow_mut().pop_front();
+                match next {
+                    Some(Later::Do(cmd)) => a.run(cmd),
+                    Some(Later::Close(id)) => {
+                        let at = a.tabs.borrow().iter().position(|t| t.id == id);
+                        if let Some(i) = at {
+                            a.close_tab(i);
+                        }
+                    }
+                    Some(Later::EngineGone) => a.engine_gone(),
+                    None => {}
+                }
+            }
+            WM_SETTINGCHANGE => {
+                let t = paint::theme(a.args.private);
+                if t.dark != a.theme.get().dark {
+                    a.theme.set(t);
+                    let _ = DeleteObject(a.field.replace(CreateSolidBrush(t.field)).into());
+                    a.frame();
+                    let _ = InvalidateRect(Some(a.edit), None, true);
+                    a.redraw();
+                }
+            }
+            WM_DPICHANGED => {
+                let fonts = Fonts::new((w.0 & 0xffff) as i32);
+                SendMessageW(a.edit, WM_SETFONT, Some(WPARAM(fonts.text.0 as usize)), None);
+                *a.fonts.borrow_mut() = fonts;
+                let r = *(l.0 as *const RECT);
+                let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                a.arrange();
+            }
+            WM_SETFOCUS => {
+                // Coming back to the window means coming back to the page.
+                if let Some(c) = a.controller() {
+                    let _ = c.MoveFocus(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+            }
+            WM_ENDSESSION if w.0 != 0 => a.save_session(),
+            WM_CLOSE => {
+                a.save_session();
+                let _ = ShowWindow(h, SW_HIDE);
+                let open: Vec<Controller> = a.tabs.borrow_mut().iter_mut().filter_map(|t| t.engine.take()).map(|e| e.0).collect();
+                for c in open {
+                    let _ = c.Close();
+                }
+                let _ = DestroyWindow(h);
+            }
+            WM_DESTROY => PostQuitMessage(0),
+            _ => return DefWindowProcW(h, m, w, l),
+        }
+        LRESULT(0)
+    }
+}
+
+fn edge(scale: i32) -> i32 {
+    unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, scale as u32) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, scale as u32) }
+}
+
+fn caption(w: WPARAM) -> Hit {
+    match w.0 as u32 {
+        HTMINBUTTON => Hit::Min,
+        HTMAXBUTTON => Hit::Max,
+        HTCLOSE => Hit::Close,
+        _ => Hit::None,
+    }
+}

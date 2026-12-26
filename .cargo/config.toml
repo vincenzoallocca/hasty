@@ -1,0 +1,8 @@
+# The Visual C++ runtime is built in, the universal C runtime comes from Windows:
+# one EXE, nothing to install beside it.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
+    "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
+]

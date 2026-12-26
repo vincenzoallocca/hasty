@@ -1,0 +1,263 @@
+//! Everything kept on disk, one small file each, in the profile's folder.
+
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub search: String,
+    /// Minutes before a background tab sleeps; 0 turns it off.
+    pub sleep_after: u64,
+    pub restore: bool,
+    pub block_ads: bool,
+    /// The engine's own tracking prevention: 0 off, 1 basic, 2 balanced, 3 strict.
+    pub tracking: i32,
+    pub passwords: bool,
+    pub history: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            search: SEARCH[0].1.into(),
+            sleep_after: 5,
+            restore: true,
+            block_ads: true,
+            tracking: 2,
+            passwords: false,
+            history: true,
+        }
+    }
+}
+
+pub const SEARCH: [(&str, &str); 4] = [
+    ("DuckDuckGo", "https://duckduckgo.com/?q={q}"),
+    ("Google", "https://www.google.com/search?q={q}"),
+    ("Bing", "https://www.bing.com/search?q={q}"),
+    ("Ecosia", "https://www.ecosia.org/search?q={q}"),
+];
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+pub struct Page {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    /// Seconds since 1970; 0 when unknown.
+    #[serde(default)]
+    pub at: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Session {
+    pub tabs: Vec<Page>,
+    pub active: usize,
+    /// Left, top, right, bottom, then 1 when maximised.
+    pub window: Option<[i32; 5]>,
+}
+
+pub struct Store {
+    pub dir: PathBuf,
+}
+
+const HISTORY_MAX: usize = 5000;
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl Store {
+    pub fn open(dir: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(&dir)?;
+        Ok(Self { dir })
+    }
+
+    pub fn load<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        let path = self.dir.join(name);
+        let Ok(text) = fs::read(&path) else { return T::default() };
+        serde_json::from_slice(&text).unwrap_or_else(|_| {
+            // Keep a file we cannot read: the next save would replace it.
+            let _ = fs::rename(&path, path.with_extension("bad"));
+            T::default()
+        })
+    }
+
+    pub fn save<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
+        write_whole(&self.dir.join(name), &serde_json::to_vec_pretty(value)?)
+    }
+
+    pub fn add_visit(&self, page: &Page) -> io::Result<()> {
+        let mut line = serde_json::to_vec(page)?;
+        line.push(b'\n');
+        // One write per line, so two windows never mix theirs.
+        fs::OpenOptions::new().create(true).append(true).open(self.dir.join("history.jsonl"))?.write_all(&line)
+    }
+
+    /// Newest first, each address once.
+    pub fn history(&self) -> Vec<Page> {
+        let text = fs::read(self.dir.join("history.jsonl")).unwrap_or_default();
+        let lines: Vec<&[u8]> = text.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
+        let mut seen = std::collections::HashSet::new();
+        let list: Vec<Page> = lines
+            .iter()
+            .rev()
+            .filter_map(|l| serde_json::from_slice::<Page>(l).ok())
+            .filter(|p| seen.insert(p.url.clone()))
+            .take(HISTORY_MAX)
+            .collect();
+        if lines.len() > HISTORY_MAX * 2 {
+            let _ = self.write_history(&list);
+        }
+        list
+    }
+
+    pub fn write_history(&self, newest_first: &[Page]) -> io::Result<()> {
+        let mut out = Vec::new();
+        for p in newest_first.iter().rev() {
+            serde_json::to_writer(&mut out, p)?;
+            out.push(b'\n');
+        }
+        write_whole(&self.dir.join("history.jsonl"), &out)
+    }
+}
+
+/// A crash or a full disk leaves the old file in place, never half of the new one.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let done = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// The bookmark file every browser reads and writes.
+pub fn bookmarks_to_html(list: &[Page]) -> String {
+    let mut s = String::from("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n");
+    for p in list {
+        s += &format!("    <DT><A HREF=\"{}\" ADD_DATE=\"{}\">{}</A>\n", escape(&p.url), p.at, escape(&p.title));
+    }
+    s + "</DL><p>\n"
+}
+
+pub fn bookmarks_from_html(html: &str) -> Vec<Page> {
+    let mut out = Vec::new();
+    // Same length as `html`: only ASCII letters change, so offsets match.
+    let low = html.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(i) = low[at..].find("<a ") {
+        let start = at + i;
+        let Some(end) = low[start..].find('>').map(|e| start + e) else { break };
+        let Some(close) = low[end..].find("</a>").map(|e| end + e) else { break };
+        at = close;
+        let tag = &html[start..end];
+        if let Some(url) = attribute(tag, "href") {
+            if url.starts_with("http://") || url.starts_with("https://") {
+                let at = attribute(tag, "add_date").and_then(|d| d.parse().ok()).unwrap_or(0);
+                out.push(Page { url, title: unescape(html[end + 1..close].trim()), at });
+            }
+        }
+    }
+    out
+}
+
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let low = tag.to_ascii_lowercase();
+    let i = low.find(&format!(" {name}=\""))? + name.len() + 3;
+    let len = tag[i..].find('"')?;
+    Some(unescape(&tag[i..i + len]))
+}
+
+pub fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("haste-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        Store::open(dir).unwrap()
+    }
+    fn page(url: &str) -> Page {
+        Page { url: url.into(), title: "t".into(), at: 1 }
+    }
+
+    #[test]
+    fn a_broken_file_is_set_aside_not_overwritten() {
+        let s = temp("bad");
+        fs::write(s.dir.join("settings.json"), "{ half").unwrap();
+        assert_eq!(s.load::<Settings>("settings.json"), Settings::default());
+        assert_eq!(fs::read_to_string(s.dir.join("settings.bad")).unwrap(), "{ half");
+        fs::remove_dir_all(s.dir).unwrap();
+    }
+
+    #[test]
+    fn old_settings_get_defaults_for_new_keys() {
+        let s = temp("old");
+        fs::write(s.dir.join("settings.json"), r#"{"sleep_after": 9}"#).unwrap();
+        let got: Settings = s.load("settings.json");
+        assert_eq!((got.sleep_after, got.block_ads), (9, true));
+        fs::remove_dir_all(s.dir).unwrap();
+    }
+
+    #[test]
+    fn history_is_newest_first_once_each_and_survives_a_torn_line() {
+        let s = temp("history");
+        for u in ["https://a", "https://b", "https://a"] {
+            s.add_visit(&page(u)).unwrap();
+        }
+        fs::OpenOptions::new().append(true).open(s.dir.join("history.jsonl")).unwrap().write_all(b"{\"url\":\"ht").unwrap();
+        let urls: Vec<_> = s.history().into_iter().map(|p| p.url).collect();
+        assert_eq!(urls, ["https://a", "https://b"]);
+        fs::remove_dir_all(s.dir).unwrap();
+    }
+
+    #[test]
+    fn history_is_trimmed() {
+        let s = temp("trim");
+        let many: Vec<_> = (0..HISTORY_MAX * 2 + 1).map(|i| page(&format!("https://a/{i}"))).collect();
+        s.write_history(&many).unwrap();
+        assert_eq!(s.history().len(), HISTORY_MAX);
+        let left = fs::read_to_string(s.dir.join("history.jsonl")).unwrap().lines().count();
+        assert_eq!(left, HISTORY_MAX);
+        assert_eq!(s.history()[0].url, "https://a/0", "order survives the rewrite");
+        fs::remove_dir_all(s.dir).unwrap();
+    }
+
+    #[test]
+    fn bookmarks_round_trip_and_refuse_scripts() {
+        let list = vec![Page { url: "https://a.it/?x=1&y=\"2\"".into(), title: "Città <b> & 'co'".into(), at: 7 }];
+        assert_eq!(bookmarks_from_html(&bookmarks_to_html(&list)), list);
+        assert!(bookmarks_from_html("<A HREF=\"javascript:alert(1)\">x</A>").is_empty());
+        assert!(bookmarks_from_html("<a href=\"https://a").is_empty());
+    }
+}

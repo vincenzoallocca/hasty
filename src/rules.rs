@@ -1,0 +1,209 @@
+//! Decisions with no Windows in them: what the address bar means, which key does what,
+//! and when a tab in the background gives its memory back.
+
+use std::net::IpAddr;
+
+/// Turns what was typed into an address, or into a search. `template` holds `{q}`.
+pub fn resolve(input: &str, template: &str) -> Option<String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    for scheme in ["http://", "https://", "haste://", "file://", "about:", "view-source:", "mailto:"] {
+        if lower.starts_with(scheme) && s.len() > scheme.len() {
+            return Some(s.replace(' ', "%20"));
+        }
+    }
+    if s.as_bytes()[0].is_ascii_alphabetic() && matches!(s.get(1..3), Some(":\\" | ":/")) {
+        return Some(format!("file:///{}", encode(&s.replace('\\', "/"), b":/")));
+    }
+    if !s.contains(char::is_whitespace) {
+        let authority = s.split(['/', '?', '#']).next().unwrap_or("");
+        let host = host_of_authority(authority);
+        // A name and password in front of the host is how fake addresses are made: search it.
+        if !authority.contains('@') {
+            if host == "localhost" || host.ends_with(".localhost") || host.parse::<IpAddr>().is_ok() {
+                return Some(format!("http://{s}"));
+            }
+            let suffix = host.rsplit('.').next().unwrap_or("");
+            let named = host.contains('.')
+                && !host.contains("..")
+                && !host.starts_with('.')
+                && suffix.chars().count() > 1
+                && !suffix.chars().all(|c| c.is_ascii_digit())
+                && host.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'));
+            if named {
+                return Some(format!("https://{s}"));
+            }
+        }
+    }
+    Some(template.replace("{q}", &encode(s, b"")))
+}
+
+fn host_of_authority(authority: &str) -> &str {
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("");
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        Some(_) => "",
+        None => authority,
+    }
+}
+
+/// The host of a full address, without name, password or port.
+pub fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or("", |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    host_of_authority(authority.rsplit('@').next().unwrap_or(""))
+}
+
+pub fn encode(s: &str, keep: &[u8]) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || keep.contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// What the address bar shows while it is not being edited.
+pub fn pretty(url: &str) -> &str {
+    let s = url.strip_prefix("https://").unwrap_or(url);
+    match s.strip_suffix('/') {
+        Some(bare) if !bare.trim_start_matches("http://").contains('/') => bare,
+        _ => s,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Cmd {
+    NewTab, CloseTab, ReopenTab, NextTab, PrevTab, GoTab(usize), LastTab,
+    NewWindow, PrivateWindow, Address, Back, Forward, Reload, HardReload, Stop,
+    Star, History, Bookmarks, Downloads, Settings, Memory, FullScreen, DevTools,
+    SleepOthers, Mute, Quit, Print, Find,
+}
+
+/// Keyboard shortcuts, the same ones every Windows browser uses.
+pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
+    use Cmd::*;
+    let c = char::from_u32(vk).unwrap_or(' ');
+    Some(match (ctrl, shift, alt) {
+        // AltGr arrives as Ctrl+Alt and types characters: never a shortcut.
+        (true, _, true) => return None,
+        (true, false, _) => match c {
+            'T' => NewTab, 'W' => CloseTab, 'N' => NewWindow, 'L' | 'E' | 'K' => Address,
+            'R' => Reload, 'D' => Star, 'H' => History, 'J' => Downloads,
+            '1'..='8' => GoTab(vk as usize - '1' as usize), '9' => LastTab,
+            '\t' | '\x22' => NextTab, '\x21' => PrevTab, '\x73' => CloseTab, '\x74' => HardReload,
+            '\u{bc}' => Settings,
+            _ => return None,
+        },
+        (true, true, _) => match c {
+            'T' => ReopenTab, 'N' => PrivateWindow, 'O' => Bookmarks, '\t' => PrevTab,
+            'R' => HardReload, 'M' => Mute, 'Q' => Quit, 'W' => Quit, 'I' => DevTools,
+            _ => return None,
+        },
+        (false, false, true) => match c {
+            '\x25' => Back, '\x27' => Forward, 'D' => Address, _ => return None,
+        },
+        (false, true, false) if c == '\x1b' => Memory,
+        (false, false, false) => match c {
+            '\x74' => Reload, '\x75' => Address, '\x7a' => FullScreen, '\x7b' => DevTools,
+            '\u{a6}' => Back, '\u{a7}' => Forward,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Rest { Keep, Sleep, Unload }
+
+/// What a background tab should do. Unloading loses the page, so it only follows a sleep
+/// the engine accepted, and never touches a tab with typed text or sound.
+pub fn rest(idle_min: u64, asleep: bool, audio: bool, typed: bool, ram_load: u32, sleep_after: u64) -> Rest {
+    if audio || sleep_after == 0 {
+        return Rest::Keep;
+    }
+    if !asleep {
+        let short = ram_load >= 90 && idle_min >= 1;
+        return if idle_min >= sleep_after || short { Rest::Sleep } else { Rest::Keep };
+    }
+    let tight = ram_load >= 90 && idle_min >= sleep_after;
+    if !typed && (idle_min >= sleep_after.max(5) * 6 || tight) {
+        return Rest::Unload;
+    }
+    Rest::Keep
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const S: &str = "https://s.example/?q={q}";
+
+    #[test]
+    fn addresses_and_searches() {
+        let r = |s: &str| resolve(s, S).unwrap();
+        assert_eq!(r("haste.it"), "https://haste.it");
+        assert_eq!(r(" haste.it/a b "), "https://s.example/?q=haste.it%2Fa%20b");
+        assert_eq!(r("localhost:3000/x"), "http://localhost:3000/x");
+        assert_eq!(r("192.168.1.1"), "http://192.168.1.1");
+        assert_eq!(r("[::1]:80"), "http://[::1]:80");
+        assert_eq!(r("perché"), "https://s.example/?q=perch%C3%A9");
+        assert_eq!(r("3.14"), "https://s.example/?q=3.14");
+        assert_eq!(r("città.it"), "https://città.it");
+        assert_eq!(r("C:\\a b\\c.pdf"), "file:///C:/a%20b/c.pdf");
+        assert_eq!(r("HTTP://X.it"), "HTTP://X.it");
+        assert!(resolve("  ", S).is_none());
+    }
+
+    #[test]
+    fn nothing_typed_runs_as_script_or_hides_its_host() {
+        for s in ["javascript:alert(1)", "data:text/html,x", "bank.it@evil.com", "vbscript:x"] {
+            assert!(resolve(s, S).unwrap().starts_with("https://s.example/?q="), "{s}");
+        }
+        assert_eq!(host("https://bank.it@evil.com:8/x"), "evil.com");
+        assert_eq!(host("https://a.it?x=://b"), "a.it");
+    }
+
+    #[test]
+    fn non_ascii_input_never_splits_a_character() {
+        for s in ["é", "éé", "aé", "日本語", "a日", "🦀.rs"] {
+            assert!(resolve(s, S).is_some());
+        }
+    }
+
+    #[test]
+    fn keys() {
+        assert_eq!(shortcut('T' as u32, true, false, false), Some(Cmd::NewTab));
+        assert_eq!(shortcut('T' as u32, true, true, false), Some(Cmd::ReopenTab));
+        assert_eq!(shortcut('E' as u32, true, false, true), None, "AltGr+E types €");
+        assert_eq!(shortcut('3' as u32, true, false, false), Some(Cmd::GoTab(2)));
+        assert_eq!(shortcut('A' as u32, false, false, false), None);
+        assert_eq!(shortcut(0x74, false, false, false), Some(Cmd::Reload));
+    }
+
+    #[test]
+    fn background_tabs() {
+        assert_eq!(rest(4, false, false, false, 50, 5), Rest::Keep);
+        assert_eq!(rest(5, false, false, false, 50, 5), Rest::Sleep);
+        assert_eq!(rest(1, false, false, false, 95, 5), Rest::Sleep);
+        assert_eq!(rest(30, true, false, false, 50, 5), Rest::Unload);
+        assert_eq!(rest(5, true, false, false, 95, 5), Rest::Unload);
+        assert_eq!(rest(999, true, false, true, 99, 5), Rest::Keep, "typed text is never lost");
+        assert_eq!(rest(999, false, true, false, 99, 5), Rest::Keep, "music goes on");
+        assert_eq!(rest(999, false, false, false, 99, 0), Rest::Keep, "turned off");
+    }
+
+    #[test]
+    fn shown_address() {
+        assert_eq!(pretty("https://haste.it/"), "haste.it");
+        assert_eq!(pretty("https://haste.it/a/"), "haste.it/a/");
+        assert_eq!(pretty("http://haste.it/"), "http://haste.it");
+    }
+}
