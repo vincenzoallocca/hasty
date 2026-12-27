@@ -2578,24 +2578,24 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_MOUSEMOVE => {
                 let hit = a.hit(l);
-                if let (Hit::Tab(from), Hit::Tab(to)) = (a.down.get(), hit) {
-                    if from != to && from == a.active.get() && w.0 & 1 != 0 {
-                        // A quick hand skips places: the tabs in between keep their order.
-                        let mut tabs = a.tabs.borrow_mut();
-                        let moved = tabs.remove(from);
-                        tabs.insert(to, moved);
-                        drop(tabs);
-                        a.active.set(to);
-                        a.down.set(Hit::Tab(to));
-                        a.dragged.set(true);
-                        a.redraw();
-                    }
-                }
                 let x = l.0 as i16 as i32;
-                if let (Some((from, side)), Hit::Tab(i)) = (a.grab.get(), a.down.get()) {
-                    if i == a.active.get() && w.0 & 1 != 0 && (a.held.get().is_some() || (x - from).abs() > px(4, a.scale())) {
-                        let end = { let l = a.layout.borrow(); l.tabs.last().map_or(0, |r| r.x) };
-                        a.held.set(Some((x - side).clamp(0, end)));
+                if let (Some((start, side)), Hit::Tab(from)) = (a.grab.get(), a.down.get()) {
+                    if from == a.active.get() && w.0 & 1 != 0 && (a.held.get().is_some() || (x - start).abs() > px(4, a.scale())) {
+                        let last = a.layout.borrow().tabs.last().copied().unwrap_or_default();
+                        let held = (x - side).clamp(0, last.x);
+                        a.held.set(Some(held));
+                        // The others make room when its middle is over their place.
+                        let to = ((held + last.w / 2) / last.w.max(1)) as usize;
+                        let mut tabs = a.tabs.borrow_mut();
+                        if from != to && from.max(to) < tabs.len() {
+                            // A quick hand skips places: the tabs in between keep their order.
+                            let moved = tabs.remove(from);
+                            tabs.insert(to, moved);
+                            a.active.set(to);
+                            a.down.set(Hit::Tab(to));
+                            a.dragged.set(true);
+                        }
+                        drop(tabs);
                         a.stir();
                     }
                 }

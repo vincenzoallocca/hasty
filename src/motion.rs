@@ -76,26 +76,42 @@ impl Motion {
         let at_once = g.still || self.seats.is_empty() || self.size != (l.width, l.scale);
         self.size = (l.width, l.scale);
         let slide = if at_once { 1.0 } else { part(0.05) };
-        let mut moved = self.seats.len() != g.tabs.len().min(l.tabs.len());
+        // From where to where the strip has changed.
+        let (mut from, mut to) = (i32::MAX, 0);
+        let mut touch = |a: f32, b: f32| (from, to) = (from.min(a.floor() as i32), to.max(b.ceil() as i32));
+        let mut moved = false;
         let old = std::mem::take(&mut self.seats);
+        for (_, x, w) in old.iter().filter(|s| !g.tabs.contains(&s.0)) {
+            touch(*x, x + w);
+            moved = true;
+        }
         for (i, (id, r)) in g.tabs.iter().zip(&l.tabs).enumerate() {
             let seat = old.iter().find(|s| s.0 == *id);
-            moved |= seat.is_none();
             // A new one opens from the width that shows its cross and grows.
             let (_, mut x, mut w) = seat.copied().unwrap_or((*id, r.x as f32, r.w.min(p(76)) as f32));
+            let was = (x, w);
             let held = g.held.filter(|_| i == g.active);
-            moved |= glide(&mut x, held.unwrap_or(r.x) as f32, if held.is_some() { 1.0 } else { slide }, 0.5);
-            moved |= glide(&mut w, r.w as f32, slide, 0.5);
+            let slid = glide(&mut x, held.unwrap_or(r.x) as f32, if held.is_some() { 1.0 } else { slide }, 0.5);
+            let grown = glide(&mut w, r.w as f32, slide, 0.5);
+            if seat.is_none() || slid || grown {
+                moved = true;
+                touch(was.0.min(x), (was.0 + was.1).max(x + w));
+            }
             self.seats.push((*id, x, w));
         }
-        if let Some(to) = l.rect(Hit::Plus) {
-            moved |= glide(&mut self.plus, to.x as f32, slide, 0.5);
+        if let Some(plus) = l.rect(Hit::Plus) {
+            let was = self.plus;
+            moved |= glide(&mut self.plus, plus.x as f32, slide, 0.5);
             if let Some((_, x, w)) = self.seats.last().filter(|_| g.held.is_none()) {
                 self.plus = self.plus.max(x + w);
             }
+            if self.plus != was {
+                touch(self.plus.min(was), self.plus.max(was) + plus.w as f32);
+            }
         }
         if moved {
-            dirty.push(Rect { x: 0, y: 0, w: l.width, h: l.strip });
+            // A pixel more: the line between two tabs belongs to the one before.
+            dirty.push(Rect { x: from.saturating_sub(1).max(0), y: 0, w: to + 2 - from.saturating_sub(1).max(0), h: l.strip });
         }
 
         let of = (g.tabs.get(g.active).copied().unwrap_or(0), g.progress);
