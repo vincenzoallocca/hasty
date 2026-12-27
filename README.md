@@ -90,3 +90,7 @@ powershell -File tests\memory.ps1 -Kind hasty -Exe target\release\hasty.exe
 ```
 
 Com'è fatto e perché: [docs/architecture.md](docs/architecture.md). Aspetto: [DESIGN.md](DESIGN.md).
+
+## Licenza
+
+[MIT](LICENSE): puoi usare, modificare e distribuire Hasty liberamente, conservando la nota di copyright.
