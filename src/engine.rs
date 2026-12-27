@@ -36,6 +36,31 @@ impl Drop for Opener {
     }
 }
 
+/// A site that wants to send notifications, waiting for an answer.
+pub struct Question(ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Deferral);
+
+impl Question {
+    pub fn site(&self) -> String {
+        text(|p| unsafe { self.0.Uri(p) })
+    }
+    pub fn clicked(&self) -> bool {
+        flag(|b| unsafe { self.0.IsUserInitiated(b) })
+    }
+    /// Kept for the next times; `None` refuses only this one.
+    pub fn answer(&self, yes: Option<bool>) -> Result<()> {
+        unsafe {
+            self.0.cast::<ICoreWebView2PermissionRequestedEventArgs3>()?.SetSavesInProfile(yes.is_some())?;
+            self.0.SetState(if yes == Some(true) { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY })
+        }
+    }
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        let _ = unsafe { self.1.Complete() };
+    }
+}
+
 fn text(get: impl FnOnce(*mut PWSTR) -> Result<()>) -> String {
     let mut p = PWSTR::null();
     match get(&mut p) {
@@ -160,6 +185,16 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             }
             Ok(())
         })), &mut t)?;
+        view.add_PermissionRequested(&PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(a) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+            a.PermissionKind(&mut kind)?;
+            // The engine asks for the others by itself; this one it refuses without a word.
+            if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+                app().later(crate::app::Later::Notify(id, Question(a.clone(), a.GetDeferral()?)));
+            }
+            Ok(())
+        })), &mut t)?;
         view.add_WindowCloseRequested(&WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
             app().later(crate::app::Later::Close(id));
             Ok(())
@@ -211,15 +246,20 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
                 v.AddWebResourceRequestedFilterWithRequestSourceKinds(&HSTRING::from(f), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?;
             }
         }
-        view.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+        view.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |v, args| {
             if let (Some(a), Some(env)) = (args, app().env()) {
                 let url = text(|p| a.Request().and_then(|r| r.Uri(p)));
                 if url.starts_with("hasty://") {
-                    let (html, policy) = app().own_page(&url);
-                    let body = SHCreateMemStream(Some(html.as_bytes()));
-                    let headers = format!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {policy}");
-                    a.SetResponse(&env.CreateWebResourceResponse(body.as_ref(), 200, w!("OK"), &HSTRING::from(headers))?)?;
-                    return Ok(());
+                    if let (Some(v), "permessi") = (v, crate::rules::host(&url)) {
+                        // The engine gives these only later: the page waits for them.
+                        let wait = a.GetDeferral()?;
+                        return permits(&v, move |list| {
+                            app().permits.replace(list);
+                            let _ = serve(&env, &a, &url);
+                            let _ = wait.Complete();
+                        });
+                    }
+                    return serve(&env, &a, &url);
                 }
                 let mut what = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                 a.ResourceContext(&mut what)?;
@@ -333,6 +373,76 @@ pub fn ground(ctl: &Controller, c: COLORREF) {
     }
 }
 
+/// The page may have a `print` of its own, and a PDF has none.
+pub fn print(view: &View) -> Result<()> {
+    unsafe { view.cast::<ICoreWebView2_16>()?.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER) }
+}
+
+/// What a site asked for, in words and in the engine's number; the site; whether it was let.
+pub type Permit = (&'static str, i32, String, bool);
+
+/// Reads every answer kept for the sites of this profile; `done` is called later, and always once.
+fn permits(view: &View, done: impl FnOnce(Vec<Permit>) + 'static) -> Result<()> {
+    unsafe {
+        view.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile4>()?.GetNonDefaultPermissionSettings(
+            &GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(move |_, all| {
+                let read = |all: ICoreWebView2PermissionSettingCollectionView| -> Result<Vec<Permit>> {
+                    let mut n = 0;
+                    all.Count(&mut n)?;
+                    (0..n).map(|i| {
+                        let p = all.GetValueAtIndex(i)?;
+                        let (mut kind, mut state) = (COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION, COREWEBVIEW2_PERMISSION_STATE_DEFAULT);
+                        p.PermissionKind(&mut kind)?;
+                        p.PermissionState(&mut state)?;
+                        let name = match kind {
+                            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "Microfono",
+                            COREWEBVIEW2_PERMISSION_KIND_CAMERA => "Fotocamera",
+                            COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "Posizione",
+                            COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "Notifiche",
+                            COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS => "Sensori di movimento",
+                            COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "Leggere gli appunti",
+                            COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => "Più download insieme",
+                            COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE => "Modificare i file",
+                            COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY => "Riproduzione automatica",
+                            COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS => "Caratteri installati",
+                            COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES => "Strumenti MIDI",
+                            COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT => "Disporre le finestre sugli schermi",
+                            _ => "Altro permesso",
+                        };
+                        Ok((name, kind.0, text(|t| p.PermissionOrigin(t)), state == COREWEBVIEW2_PERMISSION_STATE_ALLOW))
+                    }).collect()
+                };
+                done(all.and_then(|all| read(all).ok()).unwrap_or_default());
+                Ok(())
+            })),
+        )
+    }
+}
+
+/// Changes one answer: 0 asks again, 1 allows, 2 refuses (the engine's own numbers).
+pub fn permit(view: &View, kind: i32, site: &str, state: i32) -> Result<()> {
+    let page = view.clone();
+    unsafe {
+        view.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile4>()?.SetPermissionState(
+            COREWEBVIEW2_PERMISSION_KIND(kind), &HSTRING::from(site), COREWEBVIEW2_PERMISSION_STATE(state.clamp(0, 2)),
+            &SetPermissionStateCompletedHandler::create(Box::new(move |done| {
+                tell(&page, if done.is_ok() { "Salvato. Se il sito è aperto, ricaricalo." } else { "Non sono riuscito a cambiare questo permesso." });
+                Ok(())
+            })),
+        )
+    }
+}
+
+/// Answers a request for one of the browser's own pages.
+fn serve(env: &Env, args: &ICoreWebView2WebResourceRequestedEventArgs, url: &str) -> Result<()> {
+    let (html, policy) = app().own_page(url);
+    let headers = format!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {policy}");
+    unsafe {
+        let body = SHCreateMemStream(Some(html.as_bytes()));
+        args.SetResponse(&env.CreateWebResourceResponse(body.as_ref(), 200, w!("OK"), &HSTRING::from(headers))?)
+    }
+}
+
 /// Opens the engine's search box over the page.
 pub fn find(env: &Env, view: &View) -> Result<()> {
     unsafe {
@@ -427,6 +537,22 @@ pub fn sleep(id: u32, view: &View) -> Result<()> {
                 app().on_asleep(id, done.is_ok() && ok, typed);
                 Ok(())
             })))
+        })))
+    }
+}
+
+/// Asks the page whether it would warn before being left; `App::on_warns` hears the answer. The
+/// engine closes a page without asking it, and its own way of asking has already left the page
+/// when it is allowed to: closing many tabs could not be called off.
+/// shortcut: a frame from another site is not asked; it would take following every frame made.
+pub fn warns(id: u32, view: &View) -> Result<()> {
+    // Not ExecuteScript: it counts as a click, and a page nobody has touched may not warn.
+    let ask = w!("{\"expression\":\"(()=>{const asks=w=>{let yes=false;try{if(w.navigator.userActivation.hasBeenActive){const e=w.document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);w.dispatchEvent(e);yes=e.defaultPrevented||e.returnValue!==''}for(let i=0;i<w.length;i++)yes=asks(w[i])||yes}catch(_){}return yes};return asks(window)?1:0})()\",\"returnByValue\":true}");
+    unsafe {
+        let _ = view.cast::<ICoreWebView2_3>()?.Resume();
+        view.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), ask, &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, answer| {
+            app().on_warns(id, answer.contains("\"value\":1"));
+            Ok(())
         })))
     }
 }

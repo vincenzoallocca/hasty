@@ -15,11 +15,11 @@ cargo build --release
 .\target\release\hasty.exe
 ```
 
-Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella cartella e l'EXE non resta altro.
+Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella cartella e l'EXE non resta altro. Fa eccezione la registrazione fra i browser di Windows, se l'hai chiesta: toglila prima dalle Impostazioni.
 
 | Opzione | Effetto |
 |---|---|
-| `hasty.exe haste.it` | apre l'indirizzo |
+| `hasty.exe haste.it` | apre l'indirizzo, in una scheda della finestra già aperta se c'è |
 | `--private` | finestra privata |
 | `--profile=Lavoro` | un altro profilo, con cookie e preferiti suoi |
 | `--data=D:\cartella` | un'altra cartella per i dati |
@@ -31,7 +31,9 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella c
 - Al primo avvio, una pagina breve porta qui con un clic i preferiti di Chrome o Edge: legge solo i loro file dei preferiti e non li modifica.
 - Preferiti (importa ed esporta il file HTML di qualsiasi browser), cronologia giorno per giorno, download, stampa, strumenti di sviluppo. Quello che togli da un elenco si può rimettere subito.
 - L'ingrandimento (`Ctrl` con `+`, `-` e `0`) viene ricordato per ogni sito.
-- Se chiudi durante un download, lo dice prima.
+- Se chiudi durante un download, o una pagina con modifiche non salvate, lo dice prima.
+- Può essere il browser predefinito: il pulsante nelle Impostazioni lo mette fra i browser di Windows (solo per il tuo utente) e apre la pagina dove scegli tu. Un altro lo toglie.
+- Fotocamera, microfono, posizione e notifiche: ogni sito deve chiedere. Le risposte si rivedono e si cambiano dalle Impostazioni.
 - `F1` apre l'aiuto: le risposte alle domande più comuni e tutte le scorciatoie.
 - Finestre private: niente cronologia, cookie o dati su disco.
 - Blocco delle principali reti pubblicitarie e di tracciamento, anche nelle finestre private. Un sito che non funziona si esclude dalle Impostazioni.
@@ -60,7 +62,7 @@ Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guad
 - **Niente estensioni.** Il motore può caricarle, ma senza pulsanti né finestre, e le ignora nelle finestre private.
 - **La lista dei blocchi è breve** (circa cento reti), non è EasyList: qualche annuncio passa.
 - **Una scheda sospesa non riceve notifiche**; una scaricata perde la cronologia avanti/indietro.
-- **Chiudere una scheda non chiede conferma**, nemmeno se il sito vorrebbe.
+- **L'avviso di modifiche non salvate** non si vede se lo chiede solo un riquadro di un altro sito dentro la pagina.
 - **Il testo scritto** in componenti che il sito tiene chiusi (rari) non si vede: quella scheda potrebbe essere scaricata lo stesso.
 - **La sessione salvata** è quella della prima finestra; quelle aperte con Ctrl+N non vengono riprese.
 - **Le password** si possono salvare ma non rivedere né importare.
@@ -72,6 +74,8 @@ Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guad
 ```powershell
 cargo test
 node tests\e2e.mjs target\release\hasty.exe     # il browser vero, senza usare mouse e tastiera
+node tests\use.mjs target\release\hasty.exe     # l'uso di ogni giorno e i casi limite: due o tre minuti
+node tests\sites.mjs target\release\hasty.exe   # una dozzina di siti veri: serve la rete
 powershell -File tests\a11y.ps1 -Exe target\release\hasty.exe   # nomi, tastiera e lettore di schermo
 powershell -File tests\memory.ps1 -Kind hasty -Exe target\release\hasty.exe
 ```

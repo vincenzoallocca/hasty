@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod defaults;
 mod engine;
 mod pages;
 mod paint;
@@ -20,13 +21,18 @@ pub struct Args {
     pub fresh: bool,
     pub profile: String,
     pub data: Option<std::path::PathBuf>,
+    /// Seconds in a minute of rest, for the checks: only who starts the program can shorten it.
+    pub minute: u64,
     pub open: Vec<String>,
 }
 
-fn args(list: impl Iterator<Item = String>) -> Args {
-    let mut a = Args { profile: "Principale".into(), ..Args::default() };
-    for s in list {
-        if s == "--private" {
+fn args(mut list: impl Iterator<Item = String>) -> Args {
+    let mut a = Args { profile: "Principale".into(), minute: 60, ..Args::default() };
+    while let Some(s) = list.next() {
+        if s == "--link" {
+            // Windows puts an address after it: nothing in there can be an option.
+            a.open.push(list.by_ref().collect::<Vec<_>>().join(" "));
+        } else if s == "--private" {
             a.private = true;
         } else if s == "--new-window" {
             a.fresh = true;
@@ -38,6 +44,8 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             }
         } else if let Some(d) = s.strip_prefix("--data=") {
             a.data = Some(d.into());
+        } else if let Some(n) = s.strip_prefix("--minute=") {
+            a.minute = n.parse().unwrap_or(60).clamp(1, 60);
         } else if !s.starts_with("--") {
             a.open.push(s);
         }
@@ -60,6 +68,10 @@ mod tests {
         assert!(a.private);
         assert_eq!(a.profile, "Lavoro", "no way out of the profiles folder");
         assert_eq!(a.open, ["haste.it"]);
+        let minute = |s: &str| super::args([s.to_string()].into_iter()).minute;
+        assert_eq!(["", "--minute=2", "--minute=0", "--minute=x"].map(minute), [60, 2, 1, 60]);
+        let a = super::args(["--link", "https://a.it/", "--data=x", "--private"].map(String::from).into_iter());
+        assert_eq!((a.open, a.data, a.private), (vec!["https://a.it/ --data=x --private".to_string()], None, false), "a link holds no options");
         assert_eq!(super::args(["--profile=../..".to_string()].into_iter()).profile, "Principale");
     }
 }

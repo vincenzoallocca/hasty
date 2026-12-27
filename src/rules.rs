@@ -41,6 +41,15 @@ pub fn resolve(input: &str, template: &str) -> Option<String> {
     Some(template.replace("{q}", &encode(s, b"")))
 }
 
+/// The same for an address another program hands over: a web page or a file of this computer,
+/// never the browser's own pages.
+pub fn from_outside(input: &str, template: &str) -> Option<String> {
+    resolve(input, template).filter(|url| {
+        let low = url.to_ascii_lowercase();
+        low.starts_with("http://") || low.starts_with("https://") || low.starts_with("file:///") && low.get(9..11) == Some(":/")
+    })
+}
+
 fn host_of_authority(authority: &str) -> &str {
     if let Some(rest) = authority.strip_prefix('[') {
         return rest.split(']').next().unwrap_or("");
@@ -228,6 +237,17 @@ mod tests {
         }
         assert_eq!(host("https://bank.it@evil.com:8/x"), "evil.com");
         assert_eq!(host("https://a.it?x=://b"), "a.it");
+    }
+
+    #[test]
+    fn another_program_opens_only_pages_and_files() {
+        let r = |s: &str| from_outside(s, S);
+        assert_eq!(r("https://a.it/x y").unwrap(), "https://a.it/x%20y");
+        assert_eq!(r("C:\\a b.html").unwrap(), "file:///C:/a%20b.html");
+        assert!(r("javascript:alert(1)").unwrap().starts_with("https://s.example/?q="));
+        for s in ["hasty://impostazioni/", "HASTY://memoria/", "about:blank", "view-source:https://a.it", "mailto:a@b.it", "file://server/x", "file:////server/x", "file:///é", ""] {
+            assert_eq!(r(s), None, "{s}");
+        }
     }
 
     #[test]

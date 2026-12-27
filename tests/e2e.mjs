@@ -15,6 +15,9 @@ const site = createServer((q, a) => {
   const html = (t, b) => { a.setHeader('content-type', 'text/html'); a.end(`<!DOCTYPE html><title>${t}</title>${b}`); };
   if (q.url === '/bank') return html('banca', '<p>banca');
   if (q.url === '/two') return html('due', '<p>due<script>window.linked = !!window.opener</script>');
+  if (q.url === '/form') return html('modulo', '<input id=t style="font-size:40px"><button id=n style="font-size:40px" onclick="Notification.requestPermission()">avvisi</button><script>onbeforeunload=()=>"aspetta"</script>');
+  if (q.url === '/enter') return html('entra', '<a id=w href="/login" target=_blank rel=opener style="font-size:40px">accedi</a>');
+  if (q.url === '/login') return html('accesso', '<p>accesso');
   if (q.url === '/file') { a.setHeader('content-disposition', 'attachment; filename=x.txt'); return a.end('x'); }
   html('uno', '<input id=t><p><a id=w href="/two" target=_blank rel=opener style="font-size:40px">apri</a>');
 });
@@ -29,6 +32,8 @@ async function talk(t) {
   const ws = new WebSocket(t.webSocketDebuggerUrl); let n = 0; const calls = new Map();
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   ws.onmessage = m => { const d = JSON.parse(m.data); calls.get(d.id)?.(d.result ?? d); };
+  // A page that closes takes its last answer with it.
+  ws.onclose = () => calls.forEach(r => r({}));
   const send = (method, params = {}) => new Promise(r => { calls.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); });
   return { send, close: () => ws.close(), run: async e => (await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true, userGesture: false })).result?.value };
 }
@@ -52,6 +57,10 @@ writeFileSync(join(chrome, 'Bookmarks'), JSON.stringify({ roots: { bookmark_bar:
   url('<img src=x onerror="document.title=1">', 'https://ostile.example/"><script>document.title=1</script>'), { children: [url('copia', `${base}/`), url('no', 'javascript:alert(1)')] }] } } }));
 // Presses a key by message, without taking the keyboard.
 const press = (p, vk) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Runtime.InteropServices;public class K{[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);}';[void][K]::PostMessage((Get-Process -Id ${p.pid}).MainWindowHandle,0x100,[IntPtr]${vk},[IntPtr]1)`]);
+
+// Answers the question the window is asking, and gives its words; nothing when it asks none.
+const answer = (p, yes) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class Q{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t);[DllImport("user32.dll")]public static extern int GetWindowThreadProcessId(IntPtr h,out int p);[DllImport("user32.dll")]public static extern int GetDlgItem(IntPtr h,int i);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+public static string Say(int pid,int w){for(int i=0;i<60;i++){IntPtr h=IntPtr.Zero;while((h=FindWindowEx(IntPtr.Zero,h,"#32770",null))!=IntPtr.Zero){int p;GetWindowThreadProcessId(h,out p);if(p==pid){var s=new StringBuilder(500);GetWindowText((IntPtr)GetDlgItem(h,0xffff),s,500);PostMessage(h,0x111,(IntPtr)w,IntPtr.Zero);return s.ToString();}}System.Threading.Thread.Sleep(100);}return "";}}';[Q]::Say(${p.pid},${yes ? 6 : 7})`]).toString().trim();
 
 let app;
 try {
@@ -137,6 +146,36 @@ try {
   check('the welcome leaves when dismissed', await until(async () => !(await targets()).some(t => t.url === 'hasty://benvenuto/'))); p.close(); await stop(app); await gone();
   for (const f of ['preferiti.json', 'history.jsonl', 'sessione.json']) rmSync(join(fresh, 'profili/Principale', f), { force: true });
   app = start(`--data=${fresh}`); check('…and does not come back', !(await page('hasty://benvenuto/', 4000)) && app.exitCode === null); await stop(app); await gone();
+
+  // Unsaved work, sites that ask, and addresses from other programs.
+  const day = join(data, 'giorno'), urls = async () => (await targets()).map(t => t.url);
+  const ask = p => execFileSync('taskkill', ['/PID', String(p.pid)], { stdio: 'ignore' });
+  const tap = async what => { const c = await p.run(`(()=>{const r=document.querySelector('${what}').getBoundingClientRect();return [r.x+9,r.y+9]})()`); for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: c[0], y: c[1], button: 'left', clickCount: 1 }); await wait(400); };
+  app = start(`--data=${day}`, `${base}/form`); await page(`${base}/form`); await wait(800); await stop(app);
+  check('a page nobody touched cannot hold the window', app.exitCode === 0, app.exitCode); if (app.exitCode === null) app.kill(); await gone();
+  rmSync(join(day, 'profili/Principale/sessione.json'), { force: true });
+  app = start(`--data=${day}`, `${base}/form`); p = await talk(await page(`${base}/form`)); await wait(500);
+  await tap('#n'); r = answer(app, false); check('a site asks before sending notifications', r.startsWith(base) && await until(() => p.run(`Notification.permission==='denied'`)), r);
+  await p.run(`chrome.webview.postMessage(JSON.stringify({a:'set',k:'permit 4 ${base}',v:'1'}));chrome.webview.postMessage('{"a":"browser","v":"true"}')`); await wait(500);
+  check('…and cannot change the answer', await p.run(`Notification.permission`) === 'denied');
+  const other = async (...a) => { const o = start(`--data=${day}`, ...a); await until(() => o.exitCode !== null); if (o.exitCode === null) o.kill(); return o.exitCode; };
+  r = [await other(`${base}/two`), await other('hasty://impostazioni/'), await other('--link', 'hasty://memoria/', '--private')]; await page(`${base}/two`); await wait(500);
+  check('an address from another program opens in the same window', r.every(c => c === 0) && type(app, null) === `${base}/two`, [r, type(app, null)]);
+  check('…but never one of the browser\'s own pages', !(await urls()).some(u => u.startsWith('hasty:')), await urls());
+  await tap('#t');
+  ask(app); r = answer(app, false); await wait(500);
+  check('unsaved work: the window asks, and stays', r.includes('modifiche non salvate') && app.exitCode === null && (await urls()).length === 2, [r, app.exitCode]);
+  check('…with every page as it was', await p.run(`document.title`) === 'modulo'); await p.run('onbeforeunload=null');
+  type(app, 'hasty://permessi/'); p.close(); p = await talk(await page('hasty://permessi/')); await wait(500);
+  r = await p.run(`({site:document.querySelector('main label').textContent,now:document.querySelector('select').value})`);
+  check('the answers given to the sites are listed', r?.site.startsWith(base) && r.now === '2', r);
+  await p.run(`{const c=document.querySelector('select');c.value='1';c.dispatchEvent(new Event('change',{bubbles:true}))}`); await wait(500);
+  await go(`${base}/form`); check('…and can be changed', await p.run(`Notification.permission`) === 'granted');
+  await tap('#t'); ask(app); r = answer(app, true); check('…and whoever wants to leave, leaves', r !== '' && await until(() => app.exitCode === 0), [r, app.exitCode]); p.close(); await gone();
+  rmSync(join(day, 'profili/Principale/sessione.json'), { force: true });
+  app = start(`--data=${day}`, `${base}/enter`); p = await talk(await page(`${base}/enter`)); await wait(500); await other(`${base}/two`); await page(`${base}/two`);
+  await tap('#w'); const login = await talk(await page(`${base}/login`)); await wait(500); await login.send('Runtime.evaluate', { expression: 'window.close()' }); login.close(); await wait(800);
+  check('a sign-in that closes goes back to its page', type(app, null) === `${base}/enter`, type(app, null)); p.close(); await stop(app); await gone();
 } catch (e) { check('the run', false, String(e)); }
 finally {
   if (app?.exitCode === null) app.kill();
