@@ -85,7 +85,7 @@ pub fn now() -> u64 {
 /// moved whole, and used where it is while an older copy of the program holds it.
 pub fn home(local: &Path) -> PathBuf {
     let (new, old) = (local.join("Hasty"), local.join("HASTE Browser"));
-    if !new.exists() && old.exists() && fs::rename(&old, &new).is_err() {
+    if !new.exists() && old.exists() && fs::rename(&old, &new).is_err() && !new.exists() {
         return old;
     }
     new

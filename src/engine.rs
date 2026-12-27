@@ -122,6 +122,7 @@ pub fn open(env: &Env, hwnd: HWND, id: u32, profile: &str, private: bool, opener
 
 fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
     let mut t = 0i64;
+    let life = app().life.get();
     unsafe {
         let settings = view.Settings()?;
         settings.SetIsStatusBarEnabled(true)?;
@@ -211,9 +212,9 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
                 a.ProcessFailedKind(&mut kind)?;
             }
             if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
-                app().later(crate::app::Later::EngineGone);
+                app().later(crate::app::Later::EngineGone(life));
             } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-                app().later(crate::app::Later::PageGone(id));
+                app().later(crate::app::Later::PageGone(id, life));
             }
             Ok(())
         })), &mut t)?;
@@ -255,11 +256,12 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
                     if let (Some(v), "permessi") = (v, crate::rules::host(&url)) {
                         // The engine gives these only later: the page waits for them.
                         let wait = a.GetDeferral()?;
+                        let late = wait.clone();
                         return permits(&v, move |list| {
                             app().permits.replace(list);
                             let _ = serve(&env, &a, &url);
                             let _ = wait.Complete();
-                        });
+                        }).inspect_err(|_| { let _ = late.Complete(); });
                     }
                     return serve(&env, &a, &url);
                 }

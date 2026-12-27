@@ -1,10 +1,10 @@
 // The page area made ahead, and what happens when the engine falls or stands still: node tests/faults.mjs <hasty.exe>
 // It suspends and kills only the engine processes of the browser it started. Takes about a minute.
 import { createServer } from 'node:http';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Browser, check, failed, until, wait } from './live.mjs';
 
-const site = createServer((q, a) => { a.setHeader('content-type', 'text/html'); a.end(`<!DOCTYPE html><title>${q.url.slice(1)}</title><p>${q.url}`); });
+const site = createServer((q, a) => { a.setHeader('content-type', 'text/html'); a.end(`<!DOCTYPE html><title>${q.url.slice(1)}</title><p>${q.url}${q.url === '/lampo' ? '<script>setInterval(()=>document.title=Date.now(),300)</script>' : ''}`); });
 await new Promise(r => site.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${site.address().port}/`, b = new Browser(process.argv[2], 9337, 'guasti');
 const urls = async () => (await b.targets()).map(t => t.url).sort().join(' ');
@@ -45,8 +45,21 @@ try {
 
   await b.key('T', 1); await wait(1000); kill(await pids('')); await wait(1500);
   await b.type(base + 'cinque'); check('an empty tab opens an address after the whole engine dies', await until(async () => (await urls()).includes(base + 'cinque'), 25000), await urls());
+  kill(await pids('')); await wait(2500); check('one fall is one, however many tabs report it', !await b.says('continuano a chiudersi', 300) && (await pids('')).length === 1, await pids(''));
+  for (let i = 0; i < 4; i++) { kill(await pids('')); await wait(1500); if (!(await pids('')).length) break; }
+  check('after falling again and again the engine is left alone', await b.says('continuano a chiudersi'), await pids(''));
+  await b.type(base + 'sei'); check('…and an address entered starts it again', await until(async () => (await urls()).includes(base + 'sei'), 20000), await urls());
+
+  await b.type(base + 'lampo'); await wait(4000); check('a title that keeps changing does not hold back the saved session', b.json('sessione.json').tabs.some(t => t.url === base + 'lampo'), b.json('sessione.json'));
+  await b.key('T', 1); await until(async () => (await urls()).includes('about:blank')); await b.key(9, 1); check('an empty tab left behind keeps no page area', await until(async () => !(await urls()).includes('about:blank'), 5000), await urls());
   await b.type('due parole'); check('words are looked for on Google', await until(async () => /google\.[^/]+\//.test(decodeURIComponent(await urls()))), await urls());
   check('it closes when asked', await b.stop() === 0, b.app.exitCode);
+
+  const saved = readFileSync(b.file('sessione.json'), 'utf8');
+  await b.ps(`$global:lock = [IO.File]::Open('${b.file('sessione.json')}', 'Open', 'Read', 'None')`); await b.start();
+  check('a session that cannot be read is said to be', await b.says('Non riesco a leggere le schede'), await b.ps(`Kind ${b.h} Text | % { $_.Current.Name }`));
+  await b.ps('$global:lock.Close()'); await b.type(base + 'altro'); await wait(2500); await b.stop();
+  check('…and is not written over', readFileSync(b.file('sessione.json'), 'utf8') === saved);
 } catch (e) { check('the run', false, String(e.stack)); }
 finally { await b.end(); site.close(); }
 console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);

@@ -60,7 +60,7 @@ const press = (p, vk) => execFileSync('powershell', ['-NoProfile', '-Command', `
 
 // Answers the question the window is asking, and gives its words; nothing when it asks none.
 const answer = (p, yes) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class Q{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t);[DllImport("user32.dll")]public static extern int GetWindowThreadProcessId(IntPtr h,out int p);[DllImport("user32.dll")]public static extern int GetDlgItem(IntPtr h,int i);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
-public static string Say(int pid,int w){for(int i=0;i<60;i++){IntPtr h=IntPtr.Zero;while((h=FindWindowEx(IntPtr.Zero,h,"#32770",null))!=IntPtr.Zero){int p;GetWindowThreadProcessId(h,out p);if(p==pid){var s=new StringBuilder(500);GetWindowText((IntPtr)GetDlgItem(h,0xffff),s,500);PostMessage(h,0x111,(IntPtr)w,IntPtr.Zero);return s.ToString();}}System.Threading.Thread.Sleep(100);}return "";}}';[Q]::Say(${p.pid},${yes ? 6 : 7})`]).toString().trim();
+public static string Say(int pid,int w){for(int i=0;i<60;i++){IntPtr h=IntPtr.Zero;while((h=FindWindowEx(IntPtr.Zero,h,"#32770",null))!=IntPtr.Zero){int p;GetWindowThreadProcessId(h,out p);if(p==pid){var s=new StringBuilder(500);GetWindowText((IntPtr)GetDlgItem(h,0xffff),s,500);if(s.Length==0)break;PostMessage(h,0x111,(IntPtr)w,IntPtr.Zero);return s.ToString();}}System.Threading.Thread.Sleep(100);}return "";}}';[Q]::Say(${p.pid},${yes ? 6 : 7})`]).toString().trim();
 
 let app;
 try {
@@ -83,7 +83,7 @@ try {
   await p.run(`chrome.webview.postMessage(JSON.stringify({a:'clear-history'}));chrome.webview.postMessage(JSON.stringify({a:'set',k:'restore',v:'false'}))`); await wait(400);
   check('a site cannot give the browser orders', visits() === 1 && !existsSync(join(data, 'profili/Principale/impostazioni.json')), visits());
   await p.run(`for(const m of [{a:'import-from',v:'Chrome'},{a:'set',k:'allow',v:'127.0.0.1'},{a:'welcome-done'},{a:'undo'},{a:'downloads'}])chrome.webview.postMessage(JSON.stringify(m))`); await wait(400);
-  check('…nor bring in bookmarks or lift the blocks', !existsSync(join(data, 'profili/Principale/preferiti.json')) && !existsSync(join(data, 'profili/Principale/impostazioni.json')) && (await targets()).length === 1, [readdirSync(join(data, 'profili/Principale')), (await targets()).map(t => t.url)]);
+  check('…nor bring in bookmarks or lift the blocks', !existsSync(join(data, 'profili/Principale/preferiti.json')) && !existsSync(join(data, 'profili/Principale/impostazioni.json')) && await until(async () => (await targets()).length === 1, 3000), [readdirSync(join(data, 'profili/Principale')), (await targets()).map(t => t.url)]);
   const at = await p.run(`(()=>{const r=document.querySelector('#w').getBoundingClientRect();return [r.x+20,r.y+20]})()`);
   for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 });
   const two = await page(`${base}/two`); check('a clicked link opens a new tab', two);

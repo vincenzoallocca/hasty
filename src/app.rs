@@ -42,7 +42,7 @@ pub fn app() -> &'static App {
 }
 
 /// Work that must wait until the engine's or the system's callback has returned.
-pub enum Later { Do(Cmd), Close(u32), Leave, Notify(u32, engine::Question), EngineGone, PageGone(u32), Import, Export, Open(Vec<String>), Browser(bool), Press(a11y::Node), Focus(a11y::Node) }
+pub enum Later { Do(Cmd), Close(u32), Leave, Notify(u32, engine::Question), EngineGone(u32), PageGone(u32, u32), Import, Export, Open(Vec<String>), Browser(bool), Press(a11y::Node), Focus(a11y::Node) }
 
 const WM_LATER: u32 = WM_APP + 1;
 const SAVE: usize = 1;
@@ -135,6 +135,10 @@ pub struct App {
     falls: RefCell<Vec<u64>>,
     /// Failed starts of the engine or of a page area, one after the other.
     tries: Cell<u32>,
+    /// Which engine this is, counting those that fell: every tab reports a fall, some after the next has started.
+    pub life: Cell<u32>,
+    /// The timer that saves the session is running.
+    unsaved: Cell<bool>,
     full: Cell<bool>,
     /// The full screen was asked by the page, and goes with it.
     lent: Cell<bool>,
@@ -266,7 +270,10 @@ pub fn run(args: Args) -> Result<()> {
 
         let settings: Settings = store.load("impostazioni.json");
         let bookmarks: Vec<Page> = store.load("preferiti.json");
-        let mut session: Session = if first { store.load("sessione.json") } else { Session::default() };
+        let last: std::io::Result<Session> = if first { store.read("sessione.json") } else { Ok(Session::default()) };
+        // Not to be written over when it could not be read.
+        let (owner, unread) = if last.is_ok() { (owner, false) } else { (None, true) };
+        let mut session = last.unwrap_or_default();
         // Its own pages had another scheme until it was called Hasty.
         for p in &mut session.tabs {
             if let Some(rest) = p.url.strip_prefix("haste://") {
@@ -280,7 +287,7 @@ pub fn run(args: Args) -> Result<()> {
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), placed: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
             known: Default::default(), words: Default::default(), drop: Default::default(), removed: Default::default(), args,
         }));
@@ -329,6 +336,9 @@ pub fn run(args: Args) -> Result<()> {
         let _ = ShowWindow(hwnd, how);
         a.select(active);
         a.weigh();
+        if unread {
+            a.notice("Non riesco a leggere le schede dell'ultima volta. Non le ho toccate: chiudi e riapri Hasty per ritrovarle.");
+        }
         engine::start(&base.join("motore")).map_err(|e| Error::new(e.code(), format!("Manca il motore web WebView2 di Microsoft, che fa parte di Windows 11. Si reinstalla da go.microsoft.com/fwlink/p/?LinkId=2124703\n\n{}", e.message())))?;
         SetTimer(Some(hwnd), TICK, 10_000, None);
 
@@ -427,7 +437,10 @@ impl App {
     }
 
     fn save_soon(&self) {
-        unsafe { SetTimer(Some(self.hwnd), SAVE, 1500, None) };
+        // Not put off again: a title that blinks every second would do it forever.
+        if !self.unsaved.replace(true) {
+            unsafe { SetTimer(Some(self.hwnd), SAVE, 1500, None) };
+        }
     }
 
     fn save_session(&self) {
@@ -473,7 +486,10 @@ impl App {
             // Nobody asked for it yet, so a failure says nothing: the address entered will try again.
             // Not hidden: it has no size, so it covers nothing, and hidden it would draw its first page later.
             if let Ok(e) = made {
-                self.tab(id, |t| t.spare = Some(e));
+                let left = self.tab(id, |t| if t.hidden.is_some() { Some(e) } else { t.spare = Some(e); None });
+                if let Some((Some((c, _)), _)) = left {
+                    let _ = unsafe { c.Close() };
+                }
             }
             return;
         }
@@ -717,19 +733,23 @@ impl App {
     fn select(&self, i: usize) {
         let i = i.min(self.tabs.borrow().len().saturating_sub(1));
         self.active.set(i);
-        let mut hide = Vec::new();
+        let (mut hide, mut spare) = (Vec::new(), Vec::new());
         let (id, shown, blank) = {
             let mut tabs = self.tabs.borrow_mut();
             for (n, t) in tabs.iter_mut().enumerate() {
                 if n != i && t.hidden.is_none() {
                     t.hidden = Some(Instant::now());
                     hide.extend(t.engine.as_ref().map(|e| e.0.clone()));
+                    spare.extend(t.spare.take());
                 }
             }
             let t = &mut tabs[i];
             (t.hidden, t.asleep) = (None, false);
             (t.id, t.engine.as_ref().map(|e| e.0.clone()), t.page.url.is_empty() && !t.opening)
         };
+        for (c, _) in spare {
+            let _ = unsafe { c.Close() };
+        }
         if blank {
             self.fill_start();
         }
@@ -956,6 +976,8 @@ impl App {
         self.show_address();
         match view {
             Some(v) => self.navigate(id, &v, url),
+            // It had given up: `engine_ready` opens the tab.
+            None if self.env().is_none() => self.start_engine(),
             None => self.wake(id),
         }
         self.arrange();
@@ -1023,10 +1045,8 @@ impl App {
     }
 
     fn engine_gone(&self) {
-        // Every open tab reports it; the first one is enough.
-        if self.env.borrow_mut().take().is_none() {
-            return;
-        }
+        self.life.set(self.life.get() + 1);
+        self.env.take();
         let dead: Vec<_> = self.tabs.borrow_mut().iter_mut().flat_map(|t| {
             (t.warming, t.opening, t.asleep, t.audio, t.progress, t.pending) = (false, false, false, false, 0, None);
             t.engine.take().into_iter().chain(t.spare.take())
@@ -2243,6 +2263,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_TIMER if w.0 == SAVE => {
                 let _ = KillTimer(Some(h), SAVE);
+                a.unsaved.set(false);
                 a.save_session();
             }
             WM_TIMER if w.0 == TICK => a.tick(),
@@ -2263,8 +2284,8 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     }
                     Some(Later::Leave) => a.leave_pages(false),
                     Some(Later::Notify(id, q)) => a.notifications(id, q),
-                    Some(Later::EngineGone) => a.engine_gone(),
-                    Some(Later::PageGone(id)) => a.page_gone(id),
+                    Some(Later::EngineGone(life)) => if life == a.life.get() { a.engine_gone() },
+                    Some(Later::PageGone(id, life)) => if life == a.life.get() { a.page_gone(id) },
                     Some(Later::Import) => a.import(),
                     Some(Later::Export) => a.export(),
                     Some(Later::Open(words)) => a.open_links(&words),
