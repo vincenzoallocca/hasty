@@ -254,6 +254,7 @@ pub fn run(args: Args) -> Result<()> {
         let _ = ShowWindow(hwnd, how);
         a.select(active);
         engine::start(&base.join("motore")).map_err(|e| Error::new(e.code(), format!("Manca il motore web WebView2 di Microsoft, che fa parte di Windows 11. Si reinstalla da go.microsoft.com/fwlink/p/?LinkId=2124703\n\n{}", e.message())))?;
+        a.log("started");
         SetTimer(Some(hwnd), TICK, 10_000, None);
 
         let mut m = MSG::default();
@@ -327,6 +328,8 @@ impl App {
         self.tabs.borrow().get(self.active.get()).map_or(String::new(), |t| t.pending.clone().unwrap_or_else(|| t.page.url.clone()))
     }
 
+    pub fn log(&self, t: &str) { use std::io::Write; let _ = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("hasty-trace.txt")).and_then(|mut f| writeln!(f, "{} {:?} {t}", std::process::id(), unsafe{GetTickCount64()})); }
+
     pub fn later(&self, what: Later) {
         self.later.borrow_mut().push_back(what);
         let _ = unsafe { PostMessageW(Some(self.hwnd), WM_LATER, WPARAM(0), LPARAM(0)) };
@@ -374,6 +377,7 @@ impl App {
     // ---- What the engine reports ----
 
     pub fn engine_ready(&self, env: Result<Env>) {
+        self.log(&format!("env {:?}", env.as_ref().map(|_| ())));
         match env {
             Ok(env) => {
                 *self.env.borrow_mut() = Some(env);
@@ -384,6 +388,7 @@ impl App {
     }
 
     pub fn tab_ready(&self, id: u32, made: Result<(Controller, View)>, popup: bool) {
+        self.log(&format!("tab {id} {:?}", made.as_ref().map(|_| ())));
         let (ctl, view) = match made {
             Ok(x) => x,
             Err(e) => {
@@ -448,6 +453,7 @@ impl App {
     }
 
     pub fn on_leaving(&self, id: u32, trip: u64) {
+        self.log("leaving");
         self.tab(id, |t| {
             (t.progress, t.trip) = (1, trip);
             (t.asleep, t.typed) = (false, false);
