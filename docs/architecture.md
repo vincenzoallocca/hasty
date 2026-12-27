@@ -9,7 +9,7 @@ paint.rs   layout, hit testing, themes, GDI drawing
 rules.rs   pure decisions: address or search, shortcuts, when a tab rests
 store.rs   settings, bookmarks, history, session on disk; reads other browsers' bookmarks
 shield.rs  ad and tracker hosts
-pages.rs   haste:// pages
+pages.rs   hasty:// pages
 ```
 
 | Asked for | Where it is |
@@ -18,7 +18,7 @@ pages.rs   haste:// pages
 | Engine adapter, network, cache, permissions, downloads | `engine.rs`, done by the engine itself |
 | History, bookmarks, settings | `store.rs` |
 | Privacy | `shield.rs` + the engine's tracking prevention + private windows |
-| Diagnostics | `haste://memoria/` |
+| Diagnostics | `hasty://memoria/` |
 | Extensions | not built; see Limits in the README |
 
 ## Why WebView2
@@ -51,7 +51,7 @@ The cost of the choice: it is Chromium underneath, and its memory is the engine'
 
 `pages.rs` writes them whole each time they open: one style sheet, one script, no state in the page. A page asks with `postMessage`; `App::on_message` does it and, for a setting, answers with the words to show once it is on disk. What is taken out of a list goes at once and can be put back once: the window keeps the last one and its place.
 
-The welcome (`haste://benvenuto/`) is a page and not part of the start page, which the window draws without a web process. It takes the first tab of a profile that has no bookmarks and no history, until it is dismissed.
+The welcome (`hasty://benvenuto/`) is a page and not part of the start page, which the window draws without a web process. It takes the first tab of a profile that has no bookmarks and no history, until it is dismissed.
 
 The help page lists every shortcut with the command it runs. A test presses each one through `rules::shortcut`, and fails when a shortcut or a menu line is missing from the page.
 
@@ -70,8 +70,8 @@ Each UI Automation object holds only which part it is and asks the window for th
 | Threat | Answer |
 |---|---|
 | A page attacks the computer | the engine's own sandbox and site isolation; no browser flags are changed |
-| A page gives orders to the browser | messages count only when their source is `haste://`; host objects are off |
-| A page reads history or settings | other origins cannot fetch or frame `haste://` |
+| A page gives orders to the browser | messages count only when their source is `hasty://`; host objects are off |
+| A page reads history or settings | other origins cannot fetch or frame `hasty://` |
 | A title or address carries HTML | escaped, and the policy runs one script with a random number |
 | Bookmarks brought in from another browser | its bookmark files only, read and never written; `http` and `https` only; a damaged file counts as none |
 | `javascript:` or `user@host` in the bar | searched, never opened |

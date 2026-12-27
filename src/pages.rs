@@ -1,4 +1,4 @@
-//! The browser's own pages (haste://…), written here and drawn by the engine.
+//! The browser's own pages (hasty://…), written here and drawn by the engine.
 
 use crate::{
     rules::Cmd,
@@ -7,7 +7,7 @@ use crate::{
 use std::hash::{BuildHasher, Hasher};
 
 /// The page of the first start.
-pub const WELCOME: &str = "haste://benvenuto/";
+pub const WELCOME: &str = "hasty://benvenuto/";
 
 /// Another browser found here, and how many of its bookmarks are not in ours yet.
 pub type Offer = (&'static str, usize);
@@ -92,7 +92,7 @@ fn wrap(current: &str, title: &str, body: &str) -> (String, String) {
     let nonce = format!("{:016x}", h.finish());
     let nav: String = [("impostazioni", "Impostazioni"), ("cronologia", "Cronologia"), ("preferiti", "Preferiti"), ("memoria", "Memoria"), ("aiuto", "Aiuto")]
         .iter()
-        .map(|(k, t)| format!("<a href=\"haste://{k}/\"{}>{t}</a>", if *k == current { " aria-current=\"page\"" } else { "" }))
+        .map(|(k, t)| format!("<a href=\"hasty://{k}/\"{}>{t}</a>", if *k == current { " aria-current=\"page\"" } else { "" }))
         .collect();
     (
         format!("<!DOCTYPE html><html lang=\"it\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><style>{CSS}</style><nav aria-label=\"Pagine del browser\">{nav}</nav><main><h1>{title}</h1>{body}</main><div id=\"done\" role=\"status\"></div><script nonce=\"{nonce}\">{JS}</script></html>"),
@@ -129,7 +129,7 @@ pub fn settings(s: &Settings, private: bool) -> (String, String) {
     b += &row("sleep_after", "Sospendi le schede ferme", "Quando non la guardi da questo tempo, una scheda smette di lavorare: le chat lì dentro non avvisano più. Dopo un altro po' libera la memoria e si ricarica quando ci torni, ma non se ci hai scritto qualcosa. Le schede che suonano restano attive.",
         choice("sleep_after", &s.sleep_after.to_string(), &[("Dopo 1 minuto", "1"), ("Dopo 5 minuti", "5"), ("Dopo 15 minuti", "15"), ("Dopo 1 ora", "60"), ("Mai", "0")]));
     b += "<h2>Riservatezza</h2>";
-    b += &row("history", "Ricorda la cronologia", "Ti suggerisce le pagine già viste mentre scrivi nella barra. Se la spegni, quelle nuove non vengono annotate; quelle vecchie restano nella <a href=\"haste://cronologia/\">Cronologia</a> finché non le cancelli.", check("history", s.history));
+    b += &row("history", "Ricorda la cronologia", "Ti suggerisce le pagine già viste mentre scrivi nella barra. Se la spegni, quelle nuove non vengono annotate; quelle vecchie restano nella <a href=\"hasty://cronologia/\">Cronologia</a> finché non le cancelli.", check("history", s.history));
     b += &row("block_ads", "Blocca pubblicità e tracciatori", "Rifiuta le richieste alle grandi reti pubblicitarie. Qualche annuncio passa lo stesso.", check("block_ads", s.block_ads));
     b += &row("allow", "Siti senza blocco", "Se un sito non funziona bene, scrivilo qui e ricaricalo. Per più siti usa la virgola.",
         format!("<input id=\"allow\" data-k=\"allow\" aria-describedby=\"allow-why\" placeholder=\"esempio.it\" spellcheck=\"false\" autocomplete=\"off\" value=\"{}\">", escape(&s.allow.join(", "))));
@@ -155,16 +155,16 @@ pub fn welcome(s: &Settings, found: &[Offer]) -> (String, String) {
     let names = names.join(" e ");
     let buttons = offers(found, " class=\"main\"");
     b += &if found.is_empty() {
-        "<p>Su questo PC non ho trovato preferiti di Chrome o di Edge. Se li hai in un file, si importano dalla pagina <a href=\"haste://preferiti/\">Preferiti</a>.</p>".into()
+        "<p>Su questo PC non ho trovato preferiti di Chrome o di Edge. Se li hai in un file, si importano dalla pagina <a href=\"hasty://preferiti/\">Preferiti</a>.</p>".into()
     } else if buttons.is_empty() {
-        format!("<p>I preferiti di {names} sono qui: li ritrovi in ogni nuova scheda e nella pagina <a href=\"haste://preferiti/\">Preferiti</a>.</p>")
+        format!("<p>I preferiti di {names} sono qui: li ritrovi in ogni nuova scheda e nella pagina <a href=\"hasty://preferiti/\">Preferiti</a>.</p>")
     } else {
         format!("<div class=\"acts\">{buttons}</div><p class=\"soft\">Vengono solo copiati: in {names} non cambia niente. Password, cookie e cronologia non vengono letti.</p>")
     };
     b += &engines(s);
     // The button in evidence is the next thing to do.
-    b += &format!("<div class=\"acts\"><button{} data-a=\"welcome-done\">Inizia a navigare</button><a href=\"haste://aiuto/\">Aiuto e scorciatoie</a></div>", if buttons.is_empty() { " class=\"main\"" } else { "" });
-    b += "<h2>Che cosa cambia rispetto a prima</h2><p><b>Il numero nella barra</b> è la memoria che il browser sta usando. Un clic mostra da dove viene.</p><p><b>Le schede che non guardi</b> si fermano da sole e si ricaricano quando ci torni.</p><p><b>La pubblicità</b> delle grandi reti è bloccata. Se un sito non va, lo escludi dalle <a href=\"haste://impostazioni/\">Impostazioni</a>.</p>";
+    b += &format!("<div class=\"acts\"><button{} data-a=\"welcome-done\">Inizia a navigare</button><a href=\"hasty://aiuto/\">Aiuto e scorciatoie</a></div>", if buttons.is_empty() { " class=\"main\"" } else { "" });
+    b += "<h2>Che cosa cambia rispetto a prima</h2><p><b>Il numero nella barra</b> è la memoria che il browser sta usando. Un clic mostra da dove viene.</p><p><b>Le schede che non guardi</b> si fermano da sole e si ricaricano quando ci torni.</p><p><b>La pubblicità</b> delle grandi reti è bloccata. Se un sito non va, lo escludi dalle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p>";
     wrap("benvenuto", "Benvenuto", &b)
 }
 
@@ -203,8 +203,8 @@ const KEYS: &[Keys] = &[
 
 pub fn help() -> (String, String) {
     let mut b = String::from("<h2>Dove sono i file che scarico?</h2><p>Nella cartella Download di Windows. L'elenco si apre con <kbd>Ctrl+J</kbd>: da lì apri il file o la sua cartella.</p><div class=\"acts\"><button data-a=\"downloads\">Apri l'elenco</button></div>\
-        <h2>Come risparmio memoria?</h2><p>Di solito non serve fare niente: le schede che non guardi si fermano dopo qualche minuto e più tardi liberano la memoria, prima se il PC è quasi pieno. Il tempo lo scegli nelle <a href=\"haste://impostazioni/\">Impostazioni</a>.</p><p>Per fermarle subito, menu “…” e poi “Sospendi le altre schede”. Il numero nella barra dice quanta memoria usa il browser: un clic apre la pagina <a href=\"haste://memoria/\">Memoria</a>, che la spiega. Chiudere le schede che non servono resta il modo più sicuro.</p>\
-        <h2>Che cosa viene bloccato, e come permetto un sito?</h2><p>Le richieste alle grandi reti di pubblicità e tracciamento, e le finestre che un sito apre senza un tuo clic. Se una pagina non funziona, scrivi il sito in “Siti senza blocco” nelle <a href=\"haste://impostazioni/\">Impostazioni</a> e ricaricala. Le finestre senza clic restano chiuse per tutti.</p>\
+        <h2>Come risparmio memoria?</h2><p>Di solito non serve fare niente: le schede che non guardi si fermano dopo qualche minuto e più tardi liberano la memoria, prima se il PC è quasi pieno. Il tempo lo scegli nelle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p><p>Per fermarle subito, menu “…” e poi “Sospendi le altre schede”. Il numero nella barra dice quanta memoria usa il browser: un clic apre la pagina <a href=\"hasty://memoria/\">Memoria</a>, che la spiega. Chiudere le schede che non servono resta il modo più sicuro.</p>\
+        <h2>Che cosa viene bloccato, e come permetto un sito?</h2><p>Le richieste alle grandi reti di pubblicità e tracciamento, e le finestre che un sito apre senza un tuo clic. Se una pagina non funziona, scrivi il sito in “Siti senza blocco” nelle <a href=\"hasty://impostazioni/\">Impostazioni</a> e ricaricala. Le finestre senza clic restano chiuse per tutti.</p>\
         <h2>Che cosa fa una finestra privata?</h2><p>Si apre con <kbd>Ctrl+Maiusc+N</kbd> ed è rosso scuro. Quando la chiudi spariscono cronologia, cookie e dati dei siti; restano i file scaricati e i preferiti che aggiungi. Non ti nasconde ai siti, a chi gestisce la rete o al tuo operatore.</p>\
         <h2>Che cosa non fa ancora questo browser?</h2><p>Non ha estensioni, né un account che porti i preferiti su altri dispositivi. Può salvare le password, ma non mostrarle né importarle. All'avvio riapre solo le schede della prima finestra, non quelle delle finestre aperte dopo. Chiude una scheda senza chiedere conferma. Non può essere il browser predefinito di Windows.</p><h2>Scorciatoie</h2>");
     for (group, keys) in KEYS {
@@ -242,14 +242,14 @@ pub fn history(list: &[Page], most: usize, on: bool, private: bool) -> (String, 
     if private {
         b += "<p>Questa è una finestra privata: le pagine che apri qui non vengono annotate.</p>";
     } else if !on {
-        b += "<p>La cronologia è spenta: le pagine che apri adesso non vengono annotate. Si riaccende nelle <a href=\"haste://impostazioni/\">Impostazioni</a>.</p>";
+        b += "<p>La cronologia è spenta: le pagine che apri adesso non vengono annotate. Si riaccende nelle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p>";
     } else if list.is_empty() {
         b += "<p>Qui troverai le pagine che visiti, giorno per giorno, per tornarci quando non ricordi l'indirizzo.</p><p class=\"soft\">Restano su questo PC. Quelle aperte in una finestra privata non vengono annotate.</p>";
     }
     if !list.is_empty() {
         b += &finder("Cerca nella cronologia", "Nessuna pagina con queste parole.");
         if list.len() > most {
-            b += &format!("<p class=\"soft\">Qui ci sono le ultime {most} pagine, e la ricerca guarda solo tra queste. <a href=\"haste://cronologia/?tutte\">Mostra anche le {} più vecchie</a></p>", list.len() - most);
+            b += &format!("<p class=\"soft\">Qui ci sono le ultime {most} pagine, e la ricerca guarda solo tra queste. <a href=\"hasty://cronologia/?tutte\">Mostra anche le {} più vecchie</a></p>", list.len() - most);
         }
         b += "<div class=\"acts\"><button data-a=\"clear-history\" data-sure=\"Conferma: cancella tutta la cronologia\">Cancella tutta la cronologia</button></div><ul>";
         for p in list.iter().take(most) {
@@ -286,7 +286,7 @@ pub fn memory(u: &Usage) -> (String, String) {
         b += &format!("<tr><td>Motore web: {name}</td><td>{n}</td><td>{}</td></tr>", size(*bytes));
     }
     b += &format!("</tbody><tfoot><tr><td>Totale</td><td>{}</td><td>{}</td></tr></tfoot></table>", count + 1, size(u.shell + engine));
-    b += "<p class=\"soft\" style=\"margin-top:12px\">La memoria privata è quella che usa solo il browser, anche quando Windows ne sposta una parte sul disco. I processi del motore servono tutte le finestre di HASTE Browser.</p><div class=\"acts\"><button data-a=\"refresh\">Aggiorna i numeri</button></div>\
+    b += "<p class=\"soft\" style=\"margin-top:12px\">La memoria privata è quella che usa solo il browser, anche quando Windows ne sposta una parte sul disco. I processi del motore servono tutte le finestre di Hasty.</p><div class=\"acts\"><button data-a=\"refresh\">Aggiorna i numeri</button></div>\
         <h2>Schede</h2><p class=\"soft\">Una scheda sospesa è ferma ma pronta. Una non caricata non occupa memoria e si carica quando la apri.</p>";
     if u.tabs.len() > 10 {
         b += &finder("Cerca tra le schede aperte", "Nessuna scheda con queste parole.");

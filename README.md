@@ -1,4 +1,4 @@
-# HASTE Browser
+# Hasty
 
 Un browser per Windows 11 pensato per i PC con poca memoria: una finestra nativa in Rust, un solo file, intorno al motore web che Windows ha già.
 
@@ -12,14 +12,14 @@ Serve [Rust](https://rustup.rs) con i Visual Studio Build Tools (C++).
 
 ```powershell
 cargo build --release
-.\target\release\haste-browser.exe
+.\target\release\hasty.exe
 ```
 
-Non si installa: i dati stanno in `%LOCALAPPDATA%\HASTE Browser`, ed eliminando quella cartella e l'EXE non resta altro.
+Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella cartella e l'EXE non resta altro.
 
 | Opzione | Effetto |
 |---|---|
-| `haste-browser.exe haste.it` | apre l'indirizzo |
+| `hasty.exe haste.it` | apre l'indirizzo |
 | `--private` | finestra privata |
 | `--profile=Lavoro` | un altro profilo, con cookie e preferiti suoi |
 | `--data=D:\cartella` | un'altra cartella per i dati |
@@ -46,7 +46,7 @@ Si usa tutto anche senza mouse: `F6` passa dalla pagina alle schede, alla barra 
 
 Misurata il 26 dicembre 2026 su un PC con Windows 11 e 8 GB: memoria privata di tutti i processi, profili nuovi, le stesse quattro pagine (`tests\memory.ps1`). Una seconda misura, con una compilazione in corso, si scosta di meno del 6%.
 
-| | HASTE Browser | Chrome |
+| | Hasty | Chrome |
 |---|---|---|
 | Finestra vuota | 3 MB | 358 MB |
 | 4 pagine aperte | 390 MB | 406 MB |
@@ -71,9 +71,9 @@ Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guad
 
 ```powershell
 cargo test
-node tests\e2e.mjs target\release\haste-browser.exe     # il browser vero, senza usare mouse e tastiera
-powershell -File tests\a11y.ps1 -Exe target\release\haste-browser.exe   # nomi, tastiera e lettore di schermo
-powershell -File tests\memory.ps1 -Kind haste -Exe target\release\haste-browser.exe
+node tests\e2e.mjs target\release\hasty.exe     # il browser vero, senza usare mouse e tastiera
+powershell -File tests\a11y.ps1 -Exe target\release\hasty.exe   # nomi, tastiera e lettore di schermo
+powershell -File tests\memory.ps1 -Kind hasty -Exe target\release\hasty.exe
 ```
 
 Com'è fatto e perché: [docs/architecture.md](docs/architecture.md). Aspetto: [DESIGN.md](DESIGN.md).

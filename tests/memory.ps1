@@ -1,5 +1,5 @@
 # Memory of one browser with the same four pages open, each in its own clean profile.
-#   memory.ps1 -Kind haste|chrome -Exe path [-Settle 25]
+#   memory.ps1 -Kind hasty|chrome -Exe path [-Settle 25]
 # Counts only the processes this script started, told apart by their data folder, then closes them.
 param([string]$Kind, [string]$Exe, [int]$Settle = 25)
 $urls = "https://haste.it/", "https://en.wikipedia.org/wiki/Rust_(programming_language)", "https://news.ycombinator.com/", "https://doc.rust-lang.org/book/"
@@ -11,11 +11,11 @@ function Say($what) {
   foreach ($c in $all) {
     $q = Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue
     $ws += (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($c.ProcessId)").WorkingSetPrivate
-    if ($c.Name -eq "haste-browser.exe") { $shell += $q.PrivateMemorySize64 } else { $engine += $q.PrivateMemorySize64 }
+    if ($c.Name -eq "hasty.exe") { $shell += $q.PrivateMemorySize64 } else { $engine += $q.PrivateMemorySize64 }
   }
   "{0,-7} {1,-26} processes={2,2}  window={3,5:N1} MB  engine={4,6:N1} MB  total={5,6:N1} MB  in RAM={6,6:N1} MB" -f $Kind, $what, @($all).Count, ($shell / 1MB), ($engine / 1MB), (($shell + $engine) / 1MB), ($ws / 1MB)
 }
-if ($Kind -eq "haste") {
+if ($Kind -eq "hasty") {
   # As on every day but the first, when a page of welcome opens.
   $own = New-Item -ItemType Directory "$data\profili\Principale"; Set-Content "$own\impostazioni.json" '{"welcome":false}'
   $p = Start-Process $Exe "--data=$data" -PassThru; Start-Sleep 3; Say "empty window"

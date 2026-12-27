@@ -283,7 +283,7 @@ impl Look<'_> {
         match h {
             Hit::Back => self.back,
             Hit::Forward => self.forward,
-            Hit::Star => !self.url.is_empty() && !self.url.starts_with("haste://"),
+            Hit::Star => !self.url.is_empty() && !self.url.starts_with("hasty://"),
             _ => true,
         }
     }
@@ -537,10 +537,10 @@ pub mod tests {
         }))
     }
 
-    /// Draws the window at each scale and in each theme. With HASTE_PICTURES=<folder> the pictures stay there, to be looked at.
+    /// Draws the window at each scale and in each theme. With HASTY_PICTURES=<folder> the pictures stay there, to be looked at.
     #[test]
     fn pictures() {
-        let save = std::env::var("HASTE_PICTURES").ok();
+        let save = std::env::var("HASTY_PICTURES").ok();
         let mut shots: Vec<(String, i32, i32, Theme, Hit)> = [96, 120, 144, 192].map(|s| (format!("scala-{}", s * 100 / 96), 700, s, DARK, Hit::Tab(1))).into();
         for (name, theme) in [("chiaro", LIGHT), ("privata", PRIVATE), ("contrasto-scuro", contrast(false)), ("contrasto-chiaro", contrast(true))] {
             for (n, ring) in [Hit::Tab(2), Hit::Tab(0), Hit::Menu, Hit::CloseNotice, Hit::Item(0)].into_iter().enumerate() {

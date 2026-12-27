@@ -47,8 +47,8 @@ fn args(list: impl Iterator<Item = String>) -> Args {
 
 fn main() {
     if let Err(e) = app::run(args(std::env::args().skip(1))) {
-        let text = HSTRING::from(format!("HASTE Browser non può partire.\n\n{e}"));
-        unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("HASTE Browser"), MB_ICONERROR) };
+        let text = HSTRING::from(format!("Hasty non può partire.\n\n{e}"));
+        unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Hasty"), MB_ICONERROR) };
     }
 }
 

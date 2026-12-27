@@ -1,4 +1,4 @@
-# HASTE Browser
+# Hasty
 
 Assumptions are marked (A): they come from the written brief, not from an interview.
 

@@ -160,13 +160,13 @@ fn offers(have: &[Page]) -> Vec<pages::Offer> {
 pub fn run(args: Args) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let base = args.data.clone().unwrap_or_else(|| local().join("HASTE Browser"));
+        let base = args.data.clone().unwrap_or_else(|| store::home(&local()));
         let store = Store::open(base.join("profili").join(&args.profile)).map_err(|e| Error::new(E_FAIL, format!("La cartella dei dati non si apre: {e}")))?;
         // Only the first normal window of a profile owns its session, until it closes. One opened
         // from another window starts empty and leaves the saved session alone.
         let first = !args.private && !args.fresh && {
             let lock: String = store.dir.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-            let owner = CreateMutexW(None, false, &HSTRING::from(format!("Local\\haste-{}", lock.to_lowercase())))?;
+            let owner = CreateMutexW(None, false, &HSTRING::from(format!("Local\\hasty-{}", lock.to_lowercase())))?;
             let free = GetLastError() != ERROR_ALREADY_EXISTS;
             if !free {
                 let _ = CloseHandle(owner);
@@ -182,11 +182,11 @@ pub fn run(args: Args) -> Result<()> {
             hInstance: module,
             hIcon: LoadIconW(Some(module), PCWSTR(1 as _))?,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: w!("HasteBrowser"),
+            lpszClassName: w!("Hasty"),
             ..Default::default()
         };
         RegisterClassExW(&class);
-        let hwnd = CreateWindowExW(Default::default(), class.lpszClassName, w!("HASTE Browser"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(module), None)?;
+        let hwnd = CreateWindowExW(Default::default(), class.lpszClassName, w!("Hasty"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, None, None, Some(module), None)?;
         let text = paint::text_size();
         let scale = GetDpiForWindow(hwnd) as i32 * text / 100;
         // Screen readers name a field after the label made just before it; this one never shows.
@@ -196,7 +196,13 @@ pub fn run(args: Args) -> Result<()> {
 
         let settings: Settings = store.load("impostazioni.json");
         let bookmarks: Vec<Page> = store.load("preferiti.json");
-        let session: Session = if first { store.load("sessione.json") } else { Session::default() };
+        let mut session: Session = if first { store.load("sessione.json") } else { Session::default() };
+        // Its own pages had another scheme until it was called Hasty.
+        for p in &mut session.tabs {
+            if let Some(rest) = p.url.strip_prefix("haste://") {
+                p.url = format!("hasty://{rest}");
+            }
+        }
         let zooms = RefCell::new(store.load("zoom.json"));
         let theme = paint::theme(args.private, settings.look);
         let a: &'static App = Box::leak(Box::new(App {
@@ -707,7 +713,7 @@ impl App {
 
     /// Opens one of the browser's own pages, going back to it when it is already open.
     fn own(&self, name: &str) {
-        let url = format!("haste://{name}/");
+        let url = format!("hasty://{name}/");
         let there = self.tabs.borrow().iter().position(|t| t.page.url == url);
         match there {
             Some(i) => {
@@ -979,7 +985,7 @@ impl App {
     }
 
     fn sure(&self, question: &str) -> bool {
-        unsafe { MessageBoxW(Some(self.hwnd), &HSTRING::from(question), w!("HASTE Browser"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
+        unsafe { MessageBoxW(Some(self.hwnd), &HSTRING::from(question), w!("Hasty"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
     }
 
     fn with(&self, f: impl FnOnce(&View) -> Result<()>) {
@@ -1002,7 +1008,7 @@ impl App {
 
     fn star(&self) {
         let page = self.tabs.borrow()[self.active.get()].page.clone();
-        if page.url.is_empty() || page.url.starts_with("haste://") {
+        if page.url.is_empty() || page.url.starts_with("hasty://") {
             return;
         }
         // What the star shows decides, even if another window has changed the list since.
@@ -1348,7 +1354,7 @@ impl App {
             let Some(t) = tabs.get(self.active.get()) else { return };
             // The colour that sets a private window apart says nothing to who cannot see it.
             let kind = if self.args.private { " (finestra privata)" } else { "" };
-            format!("{} - HASTE Browser{kind}", paint::title(&t.page.title, &t.page.url))
+            format!("{} - Hasty{kind}", paint::title(&t.page.title, &t.page.url))
         };
         let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) };
     }

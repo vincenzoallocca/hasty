@@ -52,7 +52,7 @@ fn flag(get: impl FnOnce(*mut BOOL) -> Result<()>) -> bool {
 pub fn start(data: &Path) -> Result<()> {
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
-        let scheme = CoreWebView2CustomSchemeRegistration::new("haste".into());
+        let scheme = CoreWebView2CustomSchemeRegistration::new("hasty".into());
         scheme.set_treat_as_secure(true);
         scheme.set_has_authority_component(true);
         options.set_scheme_registrations(vec![Some(scheme.into())]);
@@ -181,7 +181,7 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
         view.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
             if let Some(a) = args {
                 // Only the browser's own pages may ask for anything.
-                if text(|p| a.Source(p)).starts_with("haste://") {
+                if text(|p| a.Source(p)).starts_with("hasty://") {
                     app().on_message(id, &text(|p| a.TryGetWebMessageAsString(p)));
                 }
             }
@@ -203,7 +203,7 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             }
             Ok(())
         })), &mut t)?;
-        view.AddWebResourceRequestedFilter(w!("haste://*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)?;
+        view.AddWebResourceRequestedFilter(w!("hasty://*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)?;
         if let Ok(v) = view.cast::<ICoreWebView2_22>() {
             for f in crate::shield::filters() {
                 v.AddWebResourceRequestedFilterWithRequestSourceKinds(&HSTRING::from(f), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?;
@@ -212,7 +212,7 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
         view.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             if let (Some(a), Some(env)) = (args, app().env()) {
                 let url = text(|p| a.Request().and_then(|r| r.Uri(p)));
-                if url.starts_with("haste://") {
+                if url.starts_with("hasty://") {
                     let (html, policy) = app().own_page(&url);
                     let body = SHCreateMemStream(Some(html.as_bytes()));
                     let headers = format!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {policy}");
@@ -370,7 +370,7 @@ pub fn clear_data(view: &View) -> Result<()> {
 
 /// A line for the page on screen, which must be one of the browser's own.
 pub fn tell(view: &View, line: &str) {
-    if text(|p| unsafe { view.Source(p) }).starts_with("haste://") {
+    if text(|p| unsafe { view.Source(p) }).starts_with("hasty://") {
         let _ = unsafe { view.PostWebMessageAsString(&HSTRING::from(line)) };
     }
 }

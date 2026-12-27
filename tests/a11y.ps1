@@ -1,5 +1,5 @@
 # What a screen reader finds, asked to the real EXE through Windows' UI Automation:
-#   powershell -File tests\a11y.ps1 -Exe target\release\haste-browser.exe [-Shot folder]
+#   powershell -File tests\a11y.ps1 -Exe target\release\hasty.exe [-Shot folder]
 # Uses its own data folder, needs no network, and never takes the keyboard or the mouse.
 param([string]$Exe, [string]$Shot)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, WindowsBase
@@ -46,7 +46,7 @@ function Show($e, $depth) {
   for ($k = $Tree.GetFirstChild($e); $k; $k = $Tree.GetNextSibling($k)) { Show $k ($depth + 1) }
 }
 
-$data = Join-Path $env:TEMP ('haste-a11y-' + [guid]::NewGuid())
+$data = Join-Path $env:TEMP ('hasty-a11y-' + [guid]::NewGuid())
 $page = Join-Path $data 'uno.html'; [void](New-Item -ItemType Directory $data); Set-Content $page '<!DOCTYPE html><title>uno</title><p>uno' -Encoding utf8
 $p = Start-Process $Exe "--data=$data", ('file:///' + $page.Replace('\', '/')) -PassThru
 try {

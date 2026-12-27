@@ -81,6 +81,16 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// The data folder. Until it was called Hasty the browser kept it under another name: it is
+/// moved whole, and used where it is while an older copy of the program holds it.
+pub fn home(local: &Path) -> PathBuf {
+    let (new, old) = (local.join("Hasty"), local.join("HASTE Browser"));
+    if !new.exists() && old.exists() && fs::rename(&old, &new).is_err() {
+        return old;
+    }
+    new
+}
+
 impl Store {
     pub fn open(dir: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&dir)?;
@@ -261,12 +271,27 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!("haste-test-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hasty-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         Store::open(dir).unwrap()
     }
     fn page(url: &str) -> Page {
         Page { url: url.into(), title: "t".into(), at: 1 }
+    }
+
+    #[test]
+    fn the_data_follows_the_new_name() {
+        let s = temp("home");
+        assert_eq!(home(&s.dir), s.dir.join("Hasty"), "nothing to move");
+        let old = s.dir.join("HASTE Browser");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("a"), "1").unwrap();
+        assert_eq!(home(&s.dir), s.dir.join("Hasty"));
+        assert!(!old.exists() && s.dir.join("Hasty/a").exists());
+        fs::create_dir(&old).unwrap();
+        home(&s.dir);
+        assert!(old.exists() && s.dir.join("Hasty/a").exists(), "what is there is never replaced");
+        fs::remove_dir_all(s.dir).unwrap();
     }
 
     #[test]

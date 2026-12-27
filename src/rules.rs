@@ -10,7 +10,7 @@ pub fn resolve(input: &str, template: &str) -> Option<String> {
         return None;
     }
     let lower = s.to_ascii_lowercase();
-    for scheme in ["http://", "https://", "haste://", "file://", "about:", "view-source:", "mailto:"] {
+    for scheme in ["http://", "https://", "hasty://", "file://", "about:", "view-source:", "mailto:"] {
         if lower.starts_with(scheme) && s.len() > scheme.len() {
             return Some(s.replace(' ', "%20"));
         }

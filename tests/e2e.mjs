@@ -1,4 +1,4 @@
-// End-to-end check on the real EXE: node tests/e2e.mjs <haste-browser.exe>
+// End-to-end check on the real EXE: node tests/e2e.mjs <hasty.exe>
 // It uses its own data folder and two local ports, and never takes the keyboard or mouse.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const exe = process.argv[2], data = mkdtempSync(join(tmpdir(), 'haste-e2e-')), PORT = 9333;
+const exe = process.argv[2], data = mkdtempSync(join(tmpdir(), 'hasty-e2e-')), PORT = 9333;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 let failed = 0;
 const check = (name, ok, got = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' → ' + JSON.stringify(got)}`); failed += !ok; };
@@ -70,7 +70,7 @@ try {
   const ad = await frame('https://securepubads.g.doubleclick.net/static/topics/topics_frame.html'), plain = await frame('https://example.com/');
   check('…and in frames, while other frames open', ad.length === 0 && plain[0] === 'https://example.com/', [ad, plain]);
   check('a script cannot open a window by itself', await p.run(`window.open('/two')===null`));
-  check('a site cannot read the browser\'s pages', await p.run(`fetch('haste://cronologia/').then(()=>'read',()=>'refused')`) === 'refused');
+  check('a site cannot read the browser\'s pages', await p.run(`fetch('hasty://cronologia/').then(()=>'read',()=>'refused')`) === 'refused');
   await p.run(`chrome.webview.postMessage(JSON.stringify({a:'clear-history'}));chrome.webview.postMessage(JSON.stringify({a:'set',k:'restore',v:'false'}))`); await wait(400);
   check('a site cannot give the browser orders', visits() === 1 && !existsSync(join(data, 'profili/Principale/impostazioni.json')), visits());
   await p.run(`for(const m of [{a:'import-from',v:'Chrome'},{a:'set',k:'allow',v:'127.0.0.1'},{a:'welcome-done'},{a:'undo'},{a:'downloads'}])chrome.webview.postMessage(JSON.stringify(m))`); await wait(400);
@@ -119,24 +119,24 @@ try {
   // A new profile: the welcome, another browser's bookmarks, undo, settings, help.
   const fresh = join(data, 'nuovo'), mine = f => JSON.parse(readFileSync(join(fresh, 'profili/Principale', f)));
   const click = what => p.run(`document.querySelector('${what}').click()`), go = async u => { await p.send('Page.navigate', { url: u }); await wait(700); };
-  app = start(`--data=${fresh}`); p = await talk(await page('haste://benvenuto/')); await wait(500);
+  app = start(`--data=${fresh}`); p = await talk(await page('hasty://benvenuto/')); await wait(500);
   const offer = await p.run(`document.querySelector('[data-a=import-from]').textContent`);
   check('the first start offers another browser\'s bookmarks', offer === 'Porta qui 2 preferiti da Chrome', offer);
   await click('[data-a=import-from]'); await until(() => mine('preferiti.json').length);
   check('…and one click copies the web ones, once each', mine('preferiti.json').length === 2, mine('preferiti.json'));
-  await go('haste://preferiti/'); r = await p.run(`({title:document.title,images:document.images.length,name:document.querySelectorAll('li a')[1].textContent})`);
+  await go('hasty://preferiti/'); r = await p.run(`({title:document.title,images:document.images.length,name:document.querySelectorAll('li a')[1].textContent})`);
   check('a hostile title stays text', r?.title === 'Preferiti' && r.images === 0 && r.name.startsWith('<img'), r);
   await click('[data-a=unstar]'); const without = await until(() => mine('preferiti.json').length === 1); await click('#done button');
   check('a bookmark taken out comes back in its place', without && await until(() => mine('preferiti.json')[0].title === 'Uno'), mine('preferiti.json'));
   const set = async (k, v) => { await p.run(`{document.querySelector('#done').textContent='';const c=document.querySelector('#${k}');c.value='${v}';c.dispatchEvent(new Event('change',{bubbles:true}))}`); return (await until(() => p.run(`document.querySelector('#done').textContent`))) ?? ''; };
-  await go('haste://impostazioni/'); r = [await set('allow', 'parola'), await set('tracking', '0'), await set('allow', 'http://127.0.0.1/x, meteo.it')];
+  await go('hasty://impostazioni/'); r = [await set('allow', 'parola'), await set('tracking', '0'), await set('allow', 'http://127.0.0.1/x, meteo.it')];
   check('a setting answers when it is kept', r[0].startsWith('Qui non riconosco') && r[1].startsWith('Salvato') && r[2].includes('127.0.0.1, meteo.it') && mine('impostazioni.json').allow.length === 2, r);
   await go(`${base}/`); r = await p.run(ads); check('an allowed site gets its ads', r?.ads === 'loaded', r);
-  await go('haste://benvenuto/'); press(app, 0x70);
-  check('F1 opens the help', await page('haste://aiuto/')); await click('[data-a=welcome-done]');
-  check('the welcome leaves when dismissed', await until(async () => !(await targets()).some(t => t.url === 'haste://benvenuto/'))); p.close(); await stop(app); await gone();
+  await go('hasty://benvenuto/'); press(app, 0x70);
+  check('F1 opens the help', await page('hasty://aiuto/')); await click('[data-a=welcome-done]');
+  check('the welcome leaves when dismissed', await until(async () => !(await targets()).some(t => t.url === 'hasty://benvenuto/'))); p.close(); await stop(app); await gone();
   for (const f of ['preferiti.json', 'history.jsonl', 'sessione.json']) rmSync(join(fresh, 'profili/Principale', f), { force: true });
-  app = start(`--data=${fresh}`); check('…and does not come back', !(await page('haste://benvenuto/', 4000)) && app.exitCode === null); await stop(app); await gone();
+  app = start(`--data=${fresh}`); check('…and does not come back', !(await page('hasty://benvenuto/', 4000)) && app.exitCode === null); await stop(app); await gone();
 } catch (e) { check('the run', false, String(e)); }
 finally {
   if (app?.exitCode === null) app.kill();
