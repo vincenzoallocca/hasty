@@ -632,7 +632,8 @@ pub fn scroll(view: &View, (x, y): (i64, i64)) -> Result<()> {
 
 /// Goes to `url` in the place of the page on screen, which leaves no step behind it.
 pub fn replace(view: &View, url: &str) -> Result<()> {
-    if !url.starts_with("http") {
+    // No site may open a file of the computer by itself.
+    if url.starts_with("file:") {
         return navigate(view, url);
     }
     ask(view, &format!("location.replace({})", serde_json::json!(url)), |_| {})

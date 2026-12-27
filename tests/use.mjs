@@ -1,5 +1,5 @@
 // Everyday use on the real EXE: node tests/use.mjs <hasty.exe> [part…]
-// Parts: tabs leave zoom links media access print download rest lists limits. All of them take a few minutes, with a local
+// Parts: tabs leave zoom links media access print download rest keeps returns lists limits. All of them take a few minutes, with a local
 // site, one debug port and data folders of its own; no network, and the real keyboard and mouse stay free.
 import { createServer } from 'node:http';
 import { createServer as secure } from 'node:https';
@@ -12,6 +12,7 @@ import { Browser, check, failed, until, wait } from './live.mjs';
 const [exe, ...only] = process.argv.slice(2), b = new Browser(exe, 9334, 'uso');
 const big = randomBytes(3 << 20), sum = f => createHash('sha256').update(f).digest('hex');
 let longest = 0, drip;
+const pdf = () => { const o = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]>>'], at = []; let s = '%PDF-1.4\n'; o.forEach((x, i) => { at.push(s.length); s += `${i + 1} 0 obj\n${x}\nendobj\n`; }); return `${s}xref\n0 4\n0000000000 65535 f \n${at.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('')}trailer<</Size 4/Root 1 0 R>>\nstartxref\n${s.length}\n%%EOF`; };
 const site = createServer({ maxHeaderSize: 200000 }, (q, a) => {
   longest = Math.max(longest, q.url.length);
   if (q.url === '/big') { a.setHeader('content-disposition', 'attachment; filename=grande.bin'); a.setHeader('content-length', big.length); return a.end(big); }
@@ -183,7 +184,7 @@ const parts = {
     // Two seconds stand for a minute: asleep after 5, unloaded after 15 (5 if the memory is nearly full).
     await b.start(['--minute=2', `${base}/ferma`, `${base}/scritta`, `${base}/suona`, `${base}/davanti`]);
     for (const i of [0, 1, 2]) { await b.select(i); await until(async () => (await b.tabs())[i][0] === '*' && !(await b.tabs())[i].includes(':')); }
-    await b.on(`${base}/scritta`, `document.querySelector('#t').value='a mano'`);
+    await b.write(`${base}/scritta`, 'a mano');
     // 20 Hz and very low: the engine hears it, people do not.
     await b.on(`${base}/suona`, `{const c=new AudioContext,o=c.createOscillator(),g=c.createGain();o.frequency.value=20;g.gain.value=.05;o.connect(g).connect(c.destination);o.start();c.resume()}`, true);
     const heard = await until(async () => (await b.tabs())[2].includes('audio attivo')); check('a tab that plays says so', heard, await b.tabs());
@@ -202,6 +203,85 @@ const parts = {
     await b.select(1); await wait(500); check('the typed text is there on coming back', await b.on(`${base}/scritta`, `document.querySelector('#t').value`) === 'a mano');
     await b.select(0); check('the unloaded tab loads again when opened', await b.page(`${base}/ferma`) && (await until(async () => (await b.tabs())[0] === '*ferma')), await b.tabs());
     await b.stop();
+  },
+
+  async keeps() {
+    // One second stands for a minute. The engine itself would suspend every one of these.
+    const page = {
+      riempita: `<input type=radio name=r id=r1><input type=radio name=r checked><select id=s><option>a<option>b</select><input value="" id=q><iframe src="${other}/cornice" width=300 height=100></iframe><button id=l style="font-size:40px">tocca</button><script>r1.checked=true;s.selectedIndex=1;q.value='messo dalla pagina'</script>`,
+      dentro: `<iframe src="${other}/cornice" width=300 height=100></iframe>`, fondo: `<iframe srcdoc='<iframe src="${other}/cornice" width=250 height=90></iframe>' width=300 height=150></iframe>`,
+      cornice: '<body style="margin:0"><input id=t style="width:200px;height:60px">', avvisa: '<button id=l style="font-size:40px">disegna</button><script>addEventListener("beforeunload",e=>e.preventDefault())</script>', video: '<canvas id=c></canvas><video id=v muted></video>',
+    };
+    const say = site.listeners('request')[0]; site.removeAllListeners('request');
+    site.on('request', (q, a) => { const n = q.url.slice(1);
+      if (n === 'foglio') { a.setHeader('content-type', 'application/pdf'); return a.end(pdf()); }
+      if (!page[n]) return say(q, a); a.setHeader('content-type', 'text/html'); a.end(`<!DOCTYPE html><title>${n}</title>${page[n]}`); });
+    const get = (what, how) => `navigator.mediaDevices.${what}(${how}).then(s=>{window.s=s;return s.getTracks().length})`;
+    const media = {
+      microfono: get('getUserMedia', '{audio:true}'), camera: get('getUserMedia', '{video:true}'), schermo: get('getDisplayMedia', '{video:true}'),
+      chiamata: `(async()=>{const a=new RTCPeerConnection,b=new RTCPeerConnection;a.onicecandidate=e=>e.candidate&&b.addIceCandidate(e.candidate);b.onicecandidate=e=>e.candidate&&a.addIceCandidate(e.candidate);window.d=a.createDataChannel('x');await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);window.k=[a,b];await new Promise(r=>setTimeout(r,800));return a.connectionState})()`,
+    };
+    const names = ['vuota', 'riempita', 'dentro', 'fondo', 'avvisa', 'tornata', 'foglio', ...Object.keys(media), 'video', 'davanti'];
+    await b.start([], { flags: '--use-fake-device-for-media-stream --use-fake-ui-for-media-stream --auto-select-desktop-capture-source=Hasty' }); await wait(1500);
+    // On localhost, where a page may ask for a microphone; the frames are then the other site's.
+    const local = n => `${other}/${n}`, far = n => n === 'dentro' || n === 'fondo' || n === 'riempita' ? `${base}/${n}` : local(n);
+    for (const [i, n] of names.entries()) {
+      if (i) { await b.key('T', 1); await wait(250); }
+      await b.type(far(n)); await b.page(far(n)); await wait(500);
+      if (n === 'riempita' || n === 'avvisa') { const p = await b.talk(await b.page(far(n))); await p.click('#l'); p.close(); }
+      if (n === 'dentro' || n === 'fondo') { const p = await b.talk(await b.page(far(n))); for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: 60, y: 50, button: 'left', clickCount: 1 }); await wait(200); for (const k of 'ciao') await p.send('Input.dispatchKeyEvent', { type: 'char', text: k }); p.close(); }
+      if (n === 'tornata') { await b.write(local(n), 'resta'); await b.on(local(n), `location.href='/altrove'`, true); await b.page(local('altrove')); await wait(300); await b.key(0x25, 4); await b.page(local(n)); await wait(500); console.log('     after going away and back the field holds:', await b.on(local(n), `document.querySelector('#t').value`)); }
+      if (media[n]) { const got = await b.on(local(n), media[n], true); check(`(${n} is in use)`, got === 1 || got === 'connected', got); }
+      if (n === 'video') check('(video is in its own window)', await b.on(local(n), `(async()=>{const x=c.getContext('2d');setInterval(()=>x.fillRect(Math.random()*99,0,9,9),100);v.srcObject=c.captureStream(10);await v.play();await v.requestPictureInPicture();return 1})()`, true) === 1);
+    }
+    await b.post(0x111, 117); await wait(3000);
+    const now = await b.tabs(), rests = n => now[names.indexOf(n)].endsWith(', sospesa');
+    for (const n of ['vuota', 'riempita', 'dentro', 'avvisa', 'tornata']) check(`${n}: suspended when asked`, rests(n), now);
+    for (const n of [...Object.keys(media), 'video']) check(`${n}: never suspended while in use`, !rests(n), now);
+    await b.close(); await b.box(6); await until(() => b.app.exitCode !== null, 10000); await b.gone();
+    // The same tabs would take a quarter of an hour: here the minutes are seconds.
+    await b.start(['--minute=1'], { data: join(b.root, 'svelti') }); await wait(1500);
+    const quick = ['vuota', 'riempita', 'dentro', 'fondo', 'avvisa', 'tornata', 'foglio', 'davanti'];
+    for (const [i, n] of quick.entries()) {
+      if (i) { await b.key('T', 1); await wait(250); }
+      await b.type(far(n)); await b.page(far(n)); await wait(400);
+      if (n === 'riempita' || n === 'avvisa') { const p = await b.talk(await b.page(far(n))); await p.click('#l'); p.close(); }
+      if (n === 'dentro' || n === 'fondo') { const p = await b.talk(await b.page(far(n))); for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: 60, y: 50, button: 'left', clickCount: 1 }); await wait(200); for (const k of 'ciao') await p.send('Input.dispatchKeyEvent', { type: 'char', text: k }); p.close(); }
+      if (n === 'tornata') { await b.write(local(n), 'resta'); await b.on(local(n), `location.href='/altrove'`, true); await b.page(local('altrove')); await wait(300); await b.key(0x25, 4); await b.page(local(n)); await wait(500); console.log('     after going away and back the field holds:', await b.on(local(n), `document.querySelector('#t').value`)); }
+    }
+    for (let i = 0; i < 24; i++) { await b.post(0x113, 2); await wait(1000); }
+    const left = (await b.targets()).map(t => t.url.split('/').pop());
+    check('a page nobody touched is unloaded', !left.includes('vuota'), left);
+    check('one that fills its own fields is unloaded too, even after a click', !left.includes('riempita'), left);
+    for (const [n, why] of [['dentro', "text written in another site's frame"], ['fondo', 'text written in a frame inside a frame'], ['avvisa', 'a page that would warn before being left'], ['tornata', 'text written, left and come back to'], ['foglio', 'a PDF']]) check(`${why} is kept`, left.includes(n), left);
+    await b.close(); await b.box(6); await until(() => b.app.exitCode !== null, 10000); await b.gone(); site.removeAllListeners('request'); site.on('request', say);
+  },
+
+  async returns() {
+    const say = site.listeners('request')[0]; site.removeAllListeners('request');
+    site.on('request', (q, a) => { if (!q.url.startsWith('/passo')) return say(q, a); const n = Number(q.url[6]); a.setHeader('content-type', 'text/html');
+      a.end(`<!DOCTYPE html><title>passo${n}</title><a id=l href="/passo${n + 1}" style="font-size:40px">avanti</a><script>setTimeout(()=>{for(let i=0;i<300;i++)document.body.append(Object.assign(document.createElement('p'),{textContent:'riga '+i}))},300)</script>`); });
+    const all = async () => (await b.targets()).map(t => t.url).join(' ') + ' / ' + (await b.tabs()).join(' ');
+    const at = n => `${base}/passo${n}`, where = async () => (await b.targets()).map(t => t.url).find(u => u.includes('/passo'));
+    const goes = async n => await until(async () => await where() === at(n), 5000);
+    await b.start(['--minute=1']); await wait(1500); await b.type(at(1)); await b.page(at(1)); await wait(500);
+    for (const n of [1, 2, 3]) { const p = await b.talk(await b.page(at(n))); await p.click('#l'); p.close(); await goes(n + 1); await wait(500); }
+    await b.key(0x25, 4); check('Alt+Left goes back a step', await goes(3), await where()); await wait(700);
+    await b.on(at(3), 'scrollTo(0,2345)');
+    await b.key('T', 1); await wait(250); await b.type(`${base}/davanti`);
+    const out = await until(async () => { await b.post(0x113, 2); return !await where(); }, 40000); check('the tab is unloaded', out, await where());
+    const t0 = Date.now(); await b.select(0); check('it comes back to the same page', await goes(3), await where());
+    const y = await until(async () => { const y = await b.on(at(3), 'scrollY'); return y > 2300 && y; }, 8000); check('…to the same point of it', y === 2345, y); console.log(`     back at its place after ${Date.now() - t0} ms`);
+    await b.key(0x27, 4); check('forward still leads where it did', await goes(4), await where()); await wait(700);
+    for (const n of [3, 2, 1]) { await b.key(0x25, 4); check(`…and back again to page ${n}`, await goes(n), await where()); await wait(700); }
+    const start = async () => (await b.targets()).some(t => t.url === 'hasty://benvenuto/');
+    await b.key(0x25, 4); check('…and to the first of all, one of our own', await until(start, 5000), await all()); await wait(700);
+    await b.key(0x25, 4); await wait(700); check('…and no further than that', await start(), await all());
+    for (const n of [1, 2]) { await b.key(0x27, 4); check(`forward again to page ${n}`, await goes(n), await all()); await wait(700); }
+    { const p = await b.talk(await b.page(at(2))); await p.run(`document.querySelector('#l').href='/passo7'`); await p.click('#l'); p.close(); } await goes(7); await wait(700);
+    await b.key(0x27, 4); await wait(900); check('a new page has nothing ahead of it', await where() === at(7), await where());
+    await b.key(0x25, 4); check('…and the old one behind', await goes(2), await where());
+    await b.stop(); site.removeAllListeners('request'); site.on('request', say);
   },
 
   async lists() {

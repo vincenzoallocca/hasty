@@ -56,6 +56,9 @@ export class Browser {
   /// Runs one thing in the page at `url` and lets go of it: a page being debugged cannot be suspended.
   async on(url, expression, gesture) { const p = await this.talk(await this.page(url)); const r = await p.run(expression, gesture); p.close(); return r; }
 
+  /// Writes in the field #t as a hand would: what a script puts there does not count.
+  async write(url, words) { const p = await this.talk(await this.page(url)); await p.run(`document.querySelector('#t').focus()`); await p.send('Input.insertText', { text: words }); p.close(); }
+
   // ---- The window ----
   key(vk, mods = 0, h = this.h) { return this.ps(`[H]::Key([IntPtr]${h},${typeof vk === 'string' ? vk.charCodeAt(0) : vk},${mods})`); }
   async edit() { return this.ps(`[string][H]::FindWindowEx([IntPtr]${this.h},[IntPtr]::Zero,'Edit',$null)`); }
