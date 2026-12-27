@@ -209,6 +209,31 @@ pub fn rest(idle_min: u64, asleep: bool, audio: bool, typed: bool, ram_load: u32
     Rest::Keep
 }
 
+/// Where a tab has been, for the part its engine has forgotten: an unloaded page comes back
+/// with no journey behind it. The nearest address is the last of each list.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Trail { pub past: Vec<String>, pub next: Vec<String> }
+
+impl Trail {
+    /// The whole journey, with the engine's own part of it: `all` its addresses, `at` the one on screen.
+    pub fn with(&self, all: &[String], at: usize) -> Trail {
+        let real = |u: &&String| !u.is_empty() && *u != "about:blank";
+        let past = self.past.iter().chain(all.iter().take(at).filter(real)).cloned().collect::<Vec<_>>();
+        let next = all.iter().skip(at + 1).rev().filter(real).chain(&self.next).cloned().collect::<Vec<_>>();
+        let last = |v: Vec<String>| v[v.len().saturating_sub(50)..].to_vec();
+        Trail { past: last(past), next: last(next) }
+    }
+
+    /// One step, from the page `here`: where to, and the trail once there.
+    pub fn step(&self, back: bool, here: &str) -> Option<(String, Trail)> {
+        let mut t = self.clone();
+        let (from, to) = if back { (&mut t.past, &mut t.next) } else { (&mut t.next, &mut t.past) };
+        let url = from.pop()?;
+        to.push(here.into());
+        Some((url, t))
+    }
+}
+
 /// Whether something that has just fallen is started again: three times in a minute, then no more.
 pub fn again(falls: &mut Vec<u64>, now: u64) -> bool {
     falls.retain(|t| now.saturating_sub(*t) < 60);
@@ -294,6 +319,20 @@ mod tests {
         assert_eq!(rest(999, true, false, true, 99, 5), Rest::Keep, "typed text is never lost");
         assert_eq!(rest(999, false, true, false, 99, 5), Rest::Keep, "music goes on");
         assert_eq!(rest(999, false, false, false, 99, 0), Rest::Keep, "turned off");
+    }
+
+    #[test]
+    fn trail_of_an_unloaded_tab() {
+        let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let t = Trail::default().with(&v("about:blank a b c d e"), 3);
+        assert_eq!(t, Trail { past: v("a b"), next: v("e d") }, "on c");
+        let (url, t) = t.step(true, "c").unwrap();
+        assert_eq!((url.as_str(), &t), ("b", &Trail { past: v("a"), next: v("e d c") }));
+        let (url, t) = t.step(false, "b").unwrap();
+        assert_eq!((url.as_str(), &t), ("c", &Trail { past: v("a b"), next: v("e d") }));
+        assert_eq!(t.with(&v("c x"), 1), Trail { past: v("a b c"), next: v("e d") }, "unloaded twice");
+        assert_eq!(Trail::default().step(true, "a"), None);
+        assert_eq!(Trail::default().with(&vec!["u".to_string(); 90], 89).past.len(), 50);
     }
 
     #[test]

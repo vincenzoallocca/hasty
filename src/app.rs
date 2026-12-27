@@ -8,7 +8,7 @@ use crate::{
     engine::{self, Controller, Env, Opener, View},
     pages,
     paint::{self, px, Fonts, Hit, Icon, Layout, Look, TabLook, Theme},
-    rules::{self, Cmd, Rest},
+    rules::{self, Cmd, Rest, Trail},
     shield,
     store::{self, Page, Session, Settings, Store},
     Args,
@@ -63,8 +63,23 @@ struct Tab {
     spare: Option<(Controller, View)>,
     warming: bool,
     asleep: bool,
+    /// Unloading it would lose something.
     typed: bool,
+    /// The user has written in the page on screen; in any page of this tab.
+    wrote: bool,
+    ever_wrote: bool,
+    /// The journey under way opens a new page: not a reload, nor a step along the engine's journey.
+    new_page: bool,
     audio: bool,
+    /// When it last said that a microphone, a camera, a screen, a call or a small window is in use.
+    used: Option<Instant>,
+    /// The part of its journey the engine does not know, and how it will be on arriving.
+    trail: Trail,
+    step: Option<Trail>,
+    /// What it had when it fell asleep, for when it is unloaded.
+    left: engine::Left,
+    /// Where to go back to on the page being loaded again.
+    scroll: Option<(String, (i64, i64))>,
     muted: bool,
     back: bool,
     forward: bool,
@@ -87,6 +102,24 @@ struct Tab {
 impl Tab {
     fn resting(&self) -> bool {
         self.asleep || self.engine.is_none() && !self.opening && !self.page.url.is_empty()
+    }
+
+    /// In use without being looked at. Hidden pages may be let run only once a minute.
+    fn busy(&self) -> bool {
+        self.audio || self.used.is_some_and(|t| t.elapsed().as_secs() < 90)
+    }
+
+    /// Gives up its page area, keeping what is needed to open the page again as it was.
+    fn unload(&mut self) -> Option<Controller> {
+        if self.asleep {
+            let (all, at) = &self.left.been;
+            self.trail = self.trail.with(all, *at);
+            self.scroll = Some((self.page.url.clone(), self.left.scroll));
+        }
+        self.left = Default::default();
+        self.step = None;
+        (self.asleep, self.back, self.forward, self.audio, self.used, self.progress) = (false, false, false, false, None, 0);
+        self.engine.take().map(|e| e.0)
     }
 }
 
@@ -556,7 +589,13 @@ impl App {
     }
 
     pub fn on_moves(&self, id: u32, back: bool, forward: bool) {
-        self.tab(id, |t| (t.back, t.forward) = (back, forward));
+        self.tab(id, |t| {
+            (t.back, t.forward) = (back, forward);
+            if back {
+                // Somewhere new since it was loaded again: nothing is ahead any more.
+                t.trail.next.clear();
+            }
+        });
         self.redraw();
     }
 
@@ -568,20 +607,31 @@ impl App {
         self.redraw();
     }
 
-    pub fn on_leaving(&self, id: u32, trip: u64) {
+    pub fn on_leaving(&self, id: u32, trip: u64, new_page: bool) {
         self.tab(id, |t| {
-            (t.progress, t.trip) = (1, trip);
+            (t.progress, t.trip, t.new_page) = (1, trip, new_page);
             (t.asleep, t.typed) = (false, false);
+            // The engine brings back what was written there.
+            t.wrote |= !new_page && t.ever_wrote;
         });
         self.redraw();
     }
 
     pub fn on_arriving(&self, id: u32, failed: bool) {
         let at = self.tab(id, |t| {
-            (t.progress, t.failed, t.fault) = (2, failed, "");
-            (t.engine.as_ref().map(|e| e.0.clone()), t.page.url.clone())
+            (t.progress, t.failed, t.fault, t.used) = (2, failed, "", None);
+            if t.new_page {
+                t.wrote = false;
+                if let Some(trail) = t.step.take() {
+                    t.trail = trail;
+                }
+            }
+            (t.engine.clone(), t.page.url.clone(), t.scroll.take())
         });
-        if let Some(((Some(c), url), front)) = at {
+        if let Some(((Some((c, v)), url, place), front)) = at {
+            if let Some((_, to)) = place.filter(|p| p.0 == url && p.1 != (0, 0) && !failed) {
+                let _ = engine::scroll(&v, to);
+            }
             engine::zoom(&c, self.zoom(&url));
             // Sites count on white under them.
             engine::ground(&c, if url.starts_with("hasty://") { self.theme.get().bar } else { COLORREF(0xffffff) });
@@ -609,7 +659,7 @@ impl App {
     /// The address was a file. A tab that has shown nothing yet goes back to having no address.
     pub fn on_download(&self, id: u32) {
         self.tab(id, |t| {
-            (t.progress, t.pending) = (0, None);
+            (t.progress, t.pending, t.step) = (0, None, None);
             if t.fresh {
                 t.page = Page::default();
             }
@@ -644,8 +694,20 @@ impl App {
     }
 
     pub fn on_audio(&self, id: u32, on: bool) {
-        self.tab(id, |t| t.audio = on);
+        self.tab(id, |t| {
+            t.audio = on;
+            // Its rest is counted from the last sound: between two songs it is not idle.
+            t.hidden = t.hidden.map(|_| Instant::now());
+        });
         self.redraw();
+    }
+
+    pub fn on_wrote(&self, id: u32) {
+        self.tab(id, |t| (t.wrote, t.ever_wrote) = (true, true));
+    }
+
+    pub fn on_use(&self, id: u32) {
+        self.tab(id, |t| t.used = Some(Instant::now()));
     }
 
     pub fn on_icon(&self, id: u32, png: Option<IStream>) {
@@ -659,11 +721,15 @@ impl App {
         self.redraw();
     }
 
-    pub fn on_asleep(&self, id: u32, ok: bool, typed: bool) {
+    pub fn on_asleep(&self, id: u32, ok: bool, left: engine::Left) {
         self.tab(id, |t| {
             // It may have come back to the front meanwhile.
             t.asleep = ok && t.hidden.is_some();
-            t.typed = typed;
+            (t.typed, t.left) = (left.holds, left);
+            if !ok {
+                // Asked again after the same wait, not at every turn.
+                t.hidden = t.hidden.map(|_| Instant::now());
+            }
         });
         self.redraw();
     }
@@ -711,6 +777,7 @@ impl App {
                 return (None, false);
             }
             t.fresh = true;
+            t.step = Some(t.trail.clone());
             if t.page.url.is_empty() {
                 let make = !t.warming && t.spare.is_none();
                 t.warming |= make;
@@ -1024,20 +1091,17 @@ impl App {
         let after = self.settings.borrow().sleep_after;
         let (mut sleep, mut drop) = (Vec::new(), Vec::new());
         for t in self.tabs.borrow_mut().iter_mut() {
-            let (Some(since), Some((c, v))) = (t.hidden, &t.engine) else { continue };
+            let (Some(since), Some((_, v))) = (t.hidden, &t.engine) else { continue };
             let idle = since.elapsed().as_secs() / self.args.minute;
-            let next = if now && !t.audio && !t.asleep { Rest::Sleep } else { rules::rest(idle, t.asleep, t.audio, t.typed, ram.dwMemoryLoad, after) };
+            let next = if now && !t.busy() && !t.asleep { Rest::Sleep } else { rules::rest(idle, t.asleep, t.busy(), t.typed, ram.dwMemoryLoad, after) };
             match next {
                 Rest::Keep => {}
-                Rest::Sleep => sleep.push((t.id, v.clone())),
-                Rest::Unload => {
-                    drop.push(c.clone());
-                    (t.engine, t.asleep, t.back, t.forward) = (None, false, false, false);
-                }
+                Rest::Sleep => sleep.push((t.id, v.clone(), t.wrote)),
+                Rest::Unload => drop.extend(t.unload()),
             }
         }
-        for (id, v) in sleep {
-            let _ = engine::sleep(id, &v);
+        for (id, v, wrote) in sleep {
+            let _ = engine::sleep(id, &v, wrote);
         }
         for c in drop {
             let _ = unsafe { c.Close() };
@@ -1048,8 +1112,8 @@ impl App {
         self.life.set(self.life.get() + 1);
         self.env.take();
         let dead: Vec<_> = self.tabs.borrow_mut().iter_mut().flat_map(|t| {
-            (t.warming, t.opening, t.asleep, t.audio, t.progress, t.pending) = (false, false, false, false, 0, None);
-            t.engine.take().into_iter().chain(t.spare.take())
+            (t.warming, t.opening, t.pending) = (false, false, None);
+            t.unload().into_iter().chain(t.spare.take().map(|e| e.0))
         }).collect();
         drop(dead);
         if !rules::again(&mut self.falls.borrow_mut(), store::now()) {
@@ -1067,13 +1131,10 @@ impl App {
         }
         let Some(((gone, again), front)) = self.tab(id, |t| {
             t.audio = false;
-            let gone = if t.hidden.is_some() { t.engine.take() } else { None };
-            if gone.is_some() {
-                (t.asleep, t.back, t.forward, t.progress) = (false, false, false, 0);
-            }
+            let gone = if t.hidden.is_some() { t.unload() } else { None };
             (gone, rules::again(&mut t.falls, store::now()))
         }) else { return };
-        if let Some((c, _)) = gone {
+        if let Some(c) = gone {
             let _ = unsafe { c.Close() };
         } else if front && again {
             self.run(Cmd::Reload);
@@ -1135,8 +1196,8 @@ impl App {
                     SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                 }
             }
-            Cmd::Back => self.with(|v| unsafe { v.GoBack() }),
-            Cmd::Forward => self.with(|v| unsafe { v.GoForward() }),
+            Cmd::Back => self.travel(true),
+            Cmd::Forward => self.travel(false),
             Cmd::Reload if self.env().is_none() => self.start_engine(),
             Cmd::Reload if self.view().is_none() => self.wake(self.current()),
             Cmd::Reload | Cmd::HardReload if self.tabs.borrow()[i].fresh => {
@@ -1306,6 +1367,24 @@ impl App {
             let _ = unsafe { ShowWindow(self.hwnd, SW_RESTORE) };
         }
         unsafe { MessageBoxW(Some(self.hwnd), &HSTRING::from(question), w!("Hasty"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
+    }
+
+    /// One step along the tab's journey. The part before it was unloaded is ours, and lies outside
+    /// the engine's: behind all of it, and ahead only while the engine is at its beginning.
+    fn travel(&self, back: bool) {
+        let ours = self.tab(self.current(), |t| {
+            if back && t.back || !back && t.trail.next.is_empty() {
+                return None;
+            }
+            let (url, trail) = t.trail.step(back, &t.page.url)?;
+            t.step = Some(trail);
+            Some(url)
+        });
+        self.with(|v| match ours.and_then(|o| o.0) {
+            Some(url) => engine::replace(v, &url),
+            None if back => unsafe { v.GoBack() },
+            None => unsafe { v.GoForward() },
+        });
     }
 
     fn with(&self, f: impl FnOnce(&View) -> Result<()>) {
@@ -1732,7 +1811,7 @@ impl App {
             layout: &layout, theme: self.theme.get(), fonts: &self.fonts.borrow(),
             tabs: tabs.iter().map(|t| TabLook { id: t.id, title: paint::title(&t.page.title, &t.page.url), icon: t.icon.as_ref(), resting: t.resting(), audio: t.audio, muted: t.muted }).collect(),
             active: self.active.get(), hover: self.hover.get(), down: self.down.get(), ring: self.ring.get(),
-            back: t.back, forward: t.forward, progress: t.progress, url: t.pending.as_deref().unwrap_or(&t.page.url), pending: t.pending.is_some() || t.fresh || t.failed || t.engine.is_none(),
+            back: t.back || !t.trail.past.is_empty(), forward: t.forward || !t.trail.next.is_empty(), progress: t.progress, url: t.pending.as_deref().unwrap_or(&t.page.url), pending: t.pending.is_some() || t.fresh || t.failed || t.engine.is_none(),
             warn: self.bad.borrow().contains(rules::host(&t.page.url)),
             zoom: self.zoom(&t.page.url),
             starred: self.bookmarks.borrow().iter().any(|p| p.url == t.page.url),

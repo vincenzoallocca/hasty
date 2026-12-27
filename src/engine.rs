@@ -146,11 +146,12 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             Ok(())
         })), &mut t)?;
         view.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, args| {
-            let mut trip = 0;
+            let (mut trip, mut kind) = (0, COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT);
             if let Some(a) = args {
                 a.NavigationId(&mut trip)?;
+                a.cast::<ICoreWebView2NavigationStartingEventArgs3>()?.NavigationKind(&mut kind)?;
             }
-            app().on_leaving(id, trip);
+            app().on_leaving(id, trip, kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT);
             Ok(())
         })), &mut t)?;
         view.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, args| {
@@ -221,12 +222,21 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
         view.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
             if let Some(a) = args {
                 // Only the browser's own pages may ask for anything.
+                let said = text(|p| a.TryGetWebMessageAsString(p));
                 if text(|p| a.Source(p)).starts_with("hasty://") {
-                    app().on_message(id, &text(|p| a.TryGetWebMessageAsString(p)));
+                    app().on_message(id, &said);
                 }
+                // Any page may say these two: they only keep its tab.
+                heard(id, &said);
             }
             Ok(())
         })), &mut t)?;
+        view.AddScriptToExecuteOnDocumentCreated(WATCH, None)?;
+        if let Ok(v) = view.cast::<ICoreWebView2_4>() {
+            v.add_FrameCreated(&FrameCreatedEventHandler::create(Box::new(move |_, args| {
+                args.map_or(Ok(()), |a| listen(id, &a.Frame()?))
+            })), &mut t)?;
+        }
         ctl.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |c, _| {
             let mut z = 1.0;
             if let Some(c) = c {
@@ -528,21 +538,104 @@ pub fn show(ctl: &Controller, on: bool) {
     }
 }
 
-/// Looks for typed text first, then pauses the page. `App::on_asleep` hears how it went.
-pub fn sleep(id: u32, view: &View) -> Result<()> {
-    let paused = view.cast::<ICoreWebView2_3>()?;
-    // Any text at all counts: frameworks copy what is typed into the default value.
-    let look = w!("(()=>{try{const plain=/^(hidden|submit|button|reset|image|range|color)$/;const typed=r=>{for(const e of r.querySelectorAll('*')){if(e.shadowRoot&&typed(e.shadowRoot))return true;const n=e.localName;if(n==='textarea'){if(e.value)return true}else if(n==='input'){if(e.type==='checkbox'||e.type==='radio'){if(e.checked!==e.defaultChecked)return true}else if(!plain.test(e.type)&&e.value)return true}else if(n==='select'){for(const o of e.options)if(o.selected&&!o.defaultSelected&&o.index>0)return true}else if(n==='iframe'){let d=null;try{d=e.contentDocument}catch(_){}if(d?typed(d):e.offsetWidth>20&&e.offsetHeight>20)return true}else if(e.isContentEditable&&e.textContent.trim())return true}return false};return typed(document)?1:0}catch(_){return 1}})()");
+/// Runs in every frame before the page does. It tells `heard` two things the engine keeps to itself:
+/// that the user wrote something, and, every 20 seconds, that a microphone, a camera, a shared screen,
+/// a call or a video in its own window is in use. It keeps nothing alive.
+const WATCH: PCWSTR = w!(r"(()=>{const w=window.chrome&&chrome.webview;if(!w)return;const say=w.postMessage.bind(w);
+const on=['keydown','beforeinput','input','change','paste','drop'],wrote=e=>{if(!e.isTrusted||e.type==='keydown'&&(e.key.length!==1||e.ctrlKey||e.metaKey))return;for(const t of on)removeEventListener(t,wrote,true);say('hasty:scritto')};
+for(const t of on)addEventListener(t,wrote,{capture:true,passive:true});
+let live=[],timer=0;const beat=()=>{live=live.filter(f=>f());if(live.length)say('hasty:usa');else{clearInterval(timer);timer=0}};
+const use=f=>{live.push(f);if(!timer){timer=setInterval(beat,20000)}beat()};
+const media=window.MediaDevices&&MediaDevices.prototype;
+for(const n of ['getUserMedia','getDisplayMedia'])if(media&&media[n])media[n]=new Proxy(media[n],{apply(f,me,a){const p=Reflect.apply(f,me,a);p.then(s=>{for(const t of s.getTracks()){const r=new WeakRef(t);use(()=>r.deref()?.readyState==='live')}},()=>{});return p}});
+if(window.RTCPeerConnection)window.RTCPeerConnection=new Proxy(RTCPeerConnection,{construct(f,a,n){const c=Reflect.construct(f,a,n),r=new WeakRef(c);c.addEventListener('connectionstatechange',()=>{const c=r.deref();if(c&&c.connectionState==='connected')use(()=>r.deref()?.connectionState==='connected')});return c}});
+addEventListener('enterpictureinpicture',e=>{const v=e.target;use(()=>document.pictureInPictureElement===v)},true)})()");
+
+fn heard(id: u32, what: &str) {
+    match what {
+        "hasty:scritto" => app().on_wrote(id),
+        "hasty:usa" => app().on_use(id),
+        _ => {}
+    }
+}
+
+/// Listens to a frame and to those inside it, which the page's own event leaves out.
+fn listen(id: u32, frame: &ICoreWebView2Frame) -> Result<()> {
+    let mut t = 0i64;
     unsafe {
-        view.ExecuteScript(look, &ExecuteScriptCompletedHandler::create(Box::new(move |done, answer| {
-            // Text inside another site's frame cannot be seen, so a visible one counts too.
-            let typed = done.is_err() || answer != "0";
-            paused.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(move |done, ok| {
-                app().on_asleep(id, done.is_ok() && ok, typed);
-                Ok(())
-            })))
+        frame.cast::<ICoreWebView2Frame2>()?.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            if let Some(a) = args {
+                heard(id, &text(|p| a.TryGetWebMessageAsString(p)));
+            }
+            Ok(())
+        })), &mut t)?;
+        frame.cast::<ICoreWebView2Frame7>()?.add_FrameCreated(&FrameChildFrameCreatedEventHandler::create(Box::new(move |_, args| {
+            args.map_or(Ok(()), |a| listen(id, &a.Frame()?))
+        })), &mut t)
+    }
+}
+
+/// Asks the page without it counting as a click, as ExecuteScript would.
+fn ask(view: &View, js: &str, then: impl FnOnce(serde_json::Value) + 'static) -> Result<()> {
+    let call = serde_json::json!({ "expression": js, "returnByValue": true }).to_string();
+    unsafe {
+        view.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), &HSTRING::from(call), &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, answer| {
+            then(serde_json::from_str::<serde_json::Value>(&answer).map(|mut v| v["result"]["value"].take()).unwrap_or_default());
+            Ok(())
         })))
     }
+}
+
+/// What a page is about to lose if it is unloaded.
+#[derive(Default)]
+pub struct Left {
+    /// Something written, a warning it would give, or a PDF: it may not be unloaded.
+    pub holds: bool,
+    pub scroll: (i64, i64),
+    /// Its journey: the addresses and the place of the one on screen.
+    pub been: (Vec<String>, usize),
+}
+
+/// True when the page would warn before being left. Pages nobody has clicked have no say.
+macro_rules! warns { () => { "(()=>{const asks=w=>{let yes=false;try{if(w.navigator.userActivation.hasBeenActive){const e=w.document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);w.dispatchEvent(e);yes=e.defaultPrevented||e.returnValue!==''}for(let i=0;i<w.length;i++)yes=asks(w[i])||yes}catch(_){}return yes};return asks(window)})()" } }
+
+/// Looks at what the page holds, then pauses it. `App::on_asleep` hears how it went. `wrote`: the user
+/// has written in it. A field with text is not enough: pages fill and tick their own.
+pub fn sleep(id: u32, view: &View, wrote: bool) -> Result<()> {
+    // Any text at all counts: frameworks copy what is typed into the default value. A site allowed to
+    // notify stays awake (null): asleep it could not.
+    const LOOK: &str = concat!("(()=>{try{if(self.Notification&&Notification.permission==='granted')return null;const plain=/^(hidden|submit|button|reset|image|range|color)$/;const typed=r=>{for(const e of r.querySelectorAll('*')){if(e.shadowRoot&&typed(e.shadowRoot))return true;const n=e.localName;if(n==='textarea'){if(e.value)return true}else if(n==='input'){if(e.type==='checkbox'||e.type==='radio'){if(e.checked!==e.defaultChecked)return true}else if(!plain.test(e.type)&&e.value)return true}else if(n==='select'){for(const o of e.options)if(o.selected&&!o.defaultSelected&&o.index>0)return true}else if(n==='iframe'){let d=null;try{d=e.contentDocument}catch(_){}if(d?typed(d):e.offsetWidth>20&&e.offsetHeight>20)return true}else if(e.isContentEditable&&e.textContent.trim())return true}return false};return [document.contentType==='application/pdf'||WROTE&&typed(document)||", warns!(), ",Math.round(scrollX),Math.round(scrollY)]}catch(_){return [true,0,0]}})()");
+    let (v, paused) = (view.clone(), view.cast::<ICoreWebView2_3>()?);
+    ask(view, &LOOK.replace("WROTE", if wrote { "true" } else { "false" }), move |a| {
+        if a.is_null() {
+            return app().on_asleep(id, false, Left::default());
+        }
+        let mut left = Left { holds: a[0].as_bool().unwrap_or(true), scroll: (a[1].as_i64().unwrap_or(0), a[2].as_i64().unwrap_or(0)), ..Default::default() };
+        let _ = unsafe {
+            v.CallDevToolsProtocolMethod(w!("Page.getNavigationHistory"), w!("{}"), &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, answer| {
+                let h: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
+                left.been.0 = h["entries"].as_array().into_iter().flatten().map(|e| e["url"].as_str().unwrap_or("").to_string()).collect();
+                left.been.1 = h["currentIndex"].as_u64().unwrap_or(0) as usize;
+                paused.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(move |done, ok| {
+                    app().on_asleep(id, done.is_ok() && ok, left);
+                    Ok(())
+                })))
+            })))
+        };
+    })
+}
+
+/// Takes a page that loads again back to where it was, as it grows, until it is whole or the user moves.
+pub fn scroll(view: &View, (x, y): (i64, i64)) -> Result<()> {
+    ask(view, &format!("(()=>{{let go=true;const stop=()=>go=false,on=['wheel','keydown','pointerdown','touchstart'],end=Date.now()+15000;for(const t of on)addEventListener(t,stop,{{capture:true,passive:true}});const step=()=>{{if(go&&document.body&&Math.abs(scrollY-{y})>1)scrollTo({{left:{x},top:{y},behavior:'instant'}});if(go&&Date.now()<end&&document.readyState!=='complete')setTimeout(step,60);else if(go&&end)setTimeout(()=>{{if(go&&Math.abs(scrollY-{y})>1)scrollTo({{left:{x},top:{y},behavior:'instant'}});for(const t of on)removeEventListener(t,stop,true)}},400)}};step()}})()"), |_| {})
+}
+
+/// Goes to `url` in the place of the page on screen, which leaves no step behind it.
+pub fn replace(view: &View, url: &str) -> Result<()> {
+    if !url.starts_with("http") {
+        return navigate(view, url);
+    }
+    ask(view, &format!("location.replace({})", serde_json::json!(url)), |_| {})
 }
 
 /// Asks the page whether it would warn before being left; `App::on_warns` hears the answer. The
@@ -550,15 +643,8 @@ pub fn sleep(id: u32, view: &View) -> Result<()> {
 /// when it is allowed to: closing many tabs could not be called off.
 /// shortcut: a frame from another site is not asked; it would take following every frame made.
 pub fn warns(id: u32, view: &View) -> Result<()> {
-    // Not ExecuteScript: it counts as a click, and a page nobody has touched may not warn.
-    let ask = w!("{\"expression\":\"(()=>{const asks=w=>{let yes=false;try{if(w.navigator.userActivation.hasBeenActive){const e=w.document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);w.dispatchEvent(e);yes=e.defaultPrevented||e.returnValue!==''}for(let i=0;i<w.length;i++)yes=asks(w[i])||yes}catch(_){}return yes};return asks(window)?1:0})()\",\"returnByValue\":true}");
-    unsafe {
-        let _ = view.cast::<ICoreWebView2_3>()?.Resume();
-        view.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), ask, &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, answer| {
-            app().on_warns(id, answer.contains("\"value\":1"));
-            Ok(())
-        })))
-    }
+    let _ = unsafe { view.cast::<ICoreWebView2_3>()?.Resume() };
+    ask(view, warns!(), move |yes| app().on_warns(id, yes == true))
 }
 
 pub fn mute(view: &View, on: bool) {

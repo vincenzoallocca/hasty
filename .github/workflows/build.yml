@@ -1,0 +1,43 @@
+name: build
+# The PC this is written on has 8 GB: it is compiled here, and tried there.
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  CARGO_INCREMENTAL: 0
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        do: [exe, checks]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.0 --profile minimal -c clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.do }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}
+      - if: matrix.do == 'checks'
+        run: cargo test --locked
+      - if: matrix.do == 'checks'
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - if: matrix.do == 'exe'
+        run: cargo build --release --locked
+      - if: matrix.do == 'exe'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasty
+          path: target/release/hasty.exe
+          retention-days: 14
