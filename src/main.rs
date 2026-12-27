@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod defaults;
 mod engine;
 mod pages;
 mod paint;
@@ -25,10 +26,13 @@ pub struct Args {
     pub open: Vec<String>,
 }
 
-fn args(list: impl Iterator<Item = String>) -> Args {
+fn args(mut list: impl Iterator<Item = String>) -> Args {
     let mut a = Args { profile: "Principale".into(), minute: 60, ..Args::default() };
-    for s in list {
-        if s == "--private" {
+    while let Some(s) = list.next() {
+        if s == "--link" {
+            // Windows puts an address after it: nothing in there can be an option.
+            a.open.push(list.by_ref().collect::<Vec<_>>().join(" "));
+        } else if s == "--private" {
             a.private = true;
         } else if s == "--new-window" {
             a.fresh = true;
@@ -66,6 +70,8 @@ mod tests {
         assert_eq!(a.open, ["haste.it"]);
         let minute = |s: &str| super::args([s.to_string()].into_iter()).minute;
         assert_eq!(["", "--minute=2", "--minute=0", "--minute=x"].map(minute), [60, 2, 1, 60]);
+        let a = super::args(["--link", "https://a.it/", "--data=x", "--private"].map(String::from).into_iter());
+        assert_eq!((a.open, a.data, a.private), (vec!["https://a.it/ --data=x --private".to_string()], None, false), "a link holds no options");
         assert_eq!(super::args(["--profile=../..".to_string()].into_iter()).profile, "Principale");
     }
 }

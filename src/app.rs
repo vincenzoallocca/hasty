@@ -4,6 +4,7 @@
 //! so no `RefCell` borrow is ever held across a call to either of them.
 
 use crate::{
+    defaults,
     engine::{self, Controller, Env, Opener, View},
     pages,
     paint::{self, px, Fonts, Hit, Icon, Layout, Look, TabLook, Theme},
@@ -15,16 +16,17 @@ use crate::{
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, HashSet, VecDeque},
+    hash::{DefaultHasher, Hasher},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use windows::{
     core::{implement, w, Error, Interface, Result, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::{Com::*, DataExchange::IsClipboardFormatAvailable, LibraryLoader::*, ProcessStatus::*, SystemInformation::*, Threading::*},
+        System::{Com::*, DataExchange::{IsClipboardFormatAvailable, COPYDATASTRUCT}, LibraryLoader::*, ProcessStatus::*, SystemInformation::*, Threading::*},
         UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::{Common::COMDLG_FILTERSPEC, *}, WindowsAndMessaging::*},
     },
 };
@@ -40,11 +42,12 @@ pub fn app() -> &'static App {
 }
 
 /// Work that must wait until the engine's or the system's callback has returned.
-pub enum Later { Do(Cmd), Close(u32), EngineGone, Import, Export, Press(a11y::Node), Focus(a11y::Node) }
+pub enum Later { Do(Cmd), Close(u32), Leave, Notify(u32, engine::Question), EngineGone, Import, Export, Open(Vec<String>), Browser(bool), Press(a11y::Node), Focus(a11y::Node) }
 
 const WM_LATER: u32 = WM_APP + 1;
 const SAVE: usize = 1;
 const TICK: usize = 2;
+const LEAVE: usize = 3;
 
 #[derive(Default)]
 struct Tab {
@@ -79,6 +82,16 @@ impl Tab {
     }
 }
 
+/// Tabs about to close, while their pages say whether something would be lost.
+#[derive(Default)]
+struct Leaving {
+    tabs: Vec<u32>,
+    /// The window goes with them.
+    window: bool,
+    silent: Vec<u32>,
+    warned: Vec<u32>,
+}
+
 pub struct App {
     hwnd: HWND,
     edit: HWND,
@@ -109,6 +122,10 @@ pub struct App {
     away: Cell<bool>,
     revived: Cell<Option<Instant>>,
     full: Cell<bool>,
+    /// The full screen was asked by the page, and goes with it.
+    lent: Cell<bool>,
+    /// What the sites were allowed or refused, as last read from the engine.
+    pub permits: RefCell<Vec<engine::Permit>>,
     placed: Cell<WINDOWPLACEMENT>,
     memory: RefCell<String>,
     notice: RefCell<String>,
@@ -117,6 +134,7 @@ pub struct App {
     /// Percent for each site that is not at 100.
     zooms: RefCell<BTreeMap<String, i32>>,
     loads: RefCell<Vec<engine::Load>>,
+    leaving: RefCell<Option<Leaving>>,
     later: RefCell<VecDeque<Later>>,
     /// Bookmarks and past pages, read when the bar is entered.
     known: RefCell<Vec<(String, String)>>,
@@ -146,6 +164,33 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
+/// Marks a WM_COPYDATA that holds addresses to open, one for each line.
+const OPEN: usize = 0x4a57;
+
+/// Gives the addresses to an open window of the same profile, if one takes them.
+fn hand_over(mark: &HSTRING, words: &[String]) -> bool {
+    let text = words.join("\n");
+    let data = COPYDATASTRUCT { dwData: OPEN, cbData: text.len() as u32, lpData: text.as_ptr() as _ };
+    let mut h = HWND::default();
+    unsafe {
+        // The one used last comes first.
+        while let Ok(next) = FindWindowExW(None, Some(h), w!("Hasty"), None) {
+            h = next;
+            if GetPropW(h, mark).is_invalid() {
+                continue;
+            }
+            let (mut pid, mut took) = (0, 0);
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            // Without this Windows would only make its button blink.
+            let _ = AllowSetForegroundWindow(pid);
+            if SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as isize), SMTO_ABORTIFHUNG, 5000, Some(&mut took)).0 != 0 && took == 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Where every program of this user keeps its data.
 fn local() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into()).into()
@@ -164,8 +209,10 @@ pub fn run(args: Args) -> Result<()> {
         let store = Store::open(base.join("profili").join(&args.profile)).map_err(|e| Error::new(E_FAIL, format!("La cartella dei dati non si apre: {e}")))?;
         // Only the first normal window of a profile owns its session, until it closes. One opened
         // from another window starts empty and leaves the saved session alone.
+        let lock: String = store.dir.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+        // On every normal window of this profile. A window's mark has less room than a mutex's name.
+        let mark = HSTRING::from(format!("hasty-{:x}", { let mut h = DefaultHasher::new(); h.write(lock.to_lowercase().as_bytes()); h.finish() }));
         let first = !args.private && !args.fresh && {
-            let lock: String = store.dir.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
             let owner = CreateMutexW(None, false, &HSTRING::from(format!("Local\\hasty-{}", lock.to_lowercase())))?;
             let free = GetLastError() != ERROR_ALREADY_EXISTS;
             if !free {
@@ -173,6 +220,13 @@ pub fn run(args: Args) -> Result<()> {
             }
             free
         };
+        // The first window may still be starting: it is given two seconds to listen.
+        if !args.private && !args.fresh && !args.open.is_empty() && (0..if first { 1 } else { 20 }).any(|n| {
+            std::thread::sleep(Duration::from_millis(if n == 0 { 0 } else { 100 }));
+            hand_over(&mark, &args.open)
+        }) {
+            return Ok(());
+        }
 
         let module: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
@@ -210,8 +264,8 @@ pub fn run(args: Args) -> Result<()> {
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), placed: Default::default(),
-            memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), later: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), placed: Default::default(),
+            memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
             known: Default::default(), words: Default::default(), drop: Default::default(), removed: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
@@ -228,7 +282,7 @@ pub fn run(args: Args) -> Result<()> {
         let mut open: Vec<Page> = if a.settings.borrow().restore { session.tabs } else { Vec::new() };
         let mut active = session.active.min(open.len().saturating_sub(1));
         for word in &a.args.open {
-            if let Some(url) = a.resolve(word) {
+            if let Some(url) = a.outside(word) {
                 open.push(Page { url, ..Default::default() });
                 active = open.len() - 1;
             }
@@ -240,6 +294,9 @@ pub fn run(args: Args) -> Result<()> {
         }
         a.tabs.borrow_mut().extend(open.into_iter().map(|page| Tab { id: a.number(), page, hidden: Some(Instant::now()), ..Default::default() }));
         a.active.set(active);
+        if !a.args.private {
+            let _ = SetPropW(hwnd, &mark, Some(HANDLE(1 as _)));
+        }
 
         let mut how = SW_SHOWDEFAULT;
         if let Some([l, t, r, b, max]) = session.window {
@@ -299,6 +356,9 @@ impl App {
     }
     fn resolve(&self, text: &str) -> Option<String> {
         rules::resolve(text, &self.settings.borrow().search)
+    }
+    fn outside(&self, text: &str) -> Option<String> {
+        rules::from_outside(text, &self.settings.borrow().search)
     }
     /// Changes tab `id`, if it is still there, and says whether it is the one on screen.
     fn tab<R>(&self, id: u32, f: impl FnOnce(&mut Tab) -> R) -> Option<(R, bool)> {
@@ -539,9 +599,11 @@ impl App {
         self.redraw();
     }
 
+    /// A video leaves the full screen as it found it, which F11 may have asked for.
     pub fn on_full_screen(&self, id: u32, on: bool) {
-        if id == self.current() {
+        if id == self.current() && (if on { !self.full.get() } else { self.lent.get() }) {
             self.full_screen(on);
+            self.lent.set(on);
         }
     }
 
@@ -607,6 +669,8 @@ impl App {
         };
         if blank {
             self.fill_start();
+        }
+        if self.lent.take() || blank {
             self.full_screen(false);
         }
         // The new page shows before the old one goes, so nothing flashes between them.
@@ -643,6 +707,133 @@ impl App {
         self.select(at);
     }
 
+    /// Addresses from another program: each in a tab of its own, and the window in front.
+    fn open_links(&self, words: &[String]) {
+        unsafe {
+            if self.minimised() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+        for url in words.iter().filter_map(|w| self.outside(w)) {
+            let end = self.tabs.borrow().len();
+            self.new_tab(&url, end);
+        }
+    }
+
+    /// Puts Hasty among the browsers of Windows and opens the page where one is chosen, or takes it out.
+    fn browser(&self, on: bool) {
+        match if on { defaults::register(defaults::ROOT) } else { defaults::unregister(defaults::ROOT) } {
+            Err(e) => self.notice(&format!("Windows non accetta la modifica: {}", e.message())),
+            Ok(()) if on && !defaults::choose() => self.notice("Apri le Impostazioni di Windows, poi App e App predefinite, e scegli Hasty."),
+            Ok(()) => {}
+        }
+        self.with(|v| unsafe { v.Reload() });
+    }
+
+    /// Closes the tabs, or the whole window, unless a page warns and the user stays.
+    fn close(&self, ids: &[u32], window: bool) {
+        // One that rests with nothing written in it may be unloaded at any time, so it has no say.
+        let ask: Vec<(u32, View)> = self.tabs.borrow().iter().filter(|t| (window || ids.contains(&t.id)) && (!t.asleep || t.typed))
+            .filter_map(|t| Some((t.id, t.engine.as_ref()?.1.clone()))).collect();
+        {
+            let mut leaving = self.leaving.borrow_mut();
+            let l = leaving.get_or_insert_with(Leaving::default);
+            l.tabs.extend(ids);
+            l.window |= window;
+            l.silent.extend(ask.iter().map(|a| a.0));
+        }
+        // A page that is stuck does not get to hold the window.
+        unsafe { SetTimer(Some(self.hwnd), LEAVE, 3000, None) };
+        for (id, view) in &ask {
+            if engine::warns(*id, view).is_err() {
+                self.on_warns(*id, false);
+            }
+        }
+        if ask.is_empty() {
+            self.leave_pages(false);
+        }
+    }
+
+    pub fn on_warns(&self, id: u32, yes: bool) {
+        if let Some(l) = self.leaving.borrow_mut().as_mut() {
+            l.silent.retain(|s| *s != id);
+            if yes {
+                l.warned.push(id);
+            }
+            if l.silent.is_empty() {
+                self.later(Later::Leave);
+            }
+        }
+    }
+
+    /// Every page has answered, or `late` is true and the silent ones will not.
+    fn leave_pages(&self, late: bool) {
+        if !late && self.leaving.borrow().as_ref().is_none_or(|l| !l.silent.is_empty()) {
+            return;
+        }
+        let _ = unsafe { KillTimer(Some(self.hwnd), LEAVE) };
+        let Some(l) = self.leaving.take() else { return };
+        let place = |id: &u32| self.tabs.borrow().iter().position(|t| t.id == *id);
+        let (warned, stuck) = (l.warned.iter().find_map(place), l.silent.iter().find_map(place));
+        if let Some(i) = warned.or(stuck) {
+            self.select(i);
+            let why = if warned.is_some() { "In questa pagina potrebbero esserci modifiche non salvate." } else { "Questa pagina non risponde: quello che non hai salvato andrebbe perso." };
+            if !self.sure(&format!("{why}\n\nChiudere lo stesso?")) {
+                return;
+            }
+        }
+        if l.window {
+            return self.shut();
+        }
+        if l.tabs.len() > 1 {
+            // Onto a tab that stays, or each one closed would load the next.
+            let stay = {
+                let tabs = self.tabs.borrow();
+                let stays = |i: &usize| !l.tabs.contains(&tabs[*i].id);
+                let i = self.active.get();
+                if stays(&i) { None } else { (0..i).rev().find(stays).or_else(|| (i..tabs.len()).find(stays)) }
+            };
+            if let Some(i) = stay {
+                self.select(i);
+            }
+        }
+        let mut n = 0;
+        for id in &l.tabs {
+            if let Some(i) = place(id) {
+                self.close_tab(i);
+                n += 1;
+            }
+        }
+        if n > 1 {
+            self.notice(&format!("{n} schede chiuse. Ctrl+Maiusc+T le riapre, una alla volta."));
+        }
+    }
+
+    fn shut(&self) {
+        self.save_session();
+        let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+        let open: Vec<Controller> = self.tabs.borrow_mut().iter_mut().filter_map(|t| t.engine.take()).map(|e| e.0).collect();
+        for c in open {
+            let _ = unsafe { c.Close() };
+        }
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+
+    /// Closes the tab at place `i`, when its page has nothing against it.
+    fn close_at(&self, i: usize) {
+        let id = self.tabs.borrow().get(i).map(|t| t.id);
+        if let Some(id) = id {
+            self.close(&[id], false);
+        }
+    }
+
+    fn notifications(&self, id: u32, q: engine::Question) {
+        let ask = q.clicked() && id == self.current();
+        let _ = q.answer(ask.then(|| self.sure(&format!("{} vuole mandarti notifiche.\n\nPermetterlo? Potrai cambiare idea nelle Impostazioni.", rules::pretty(&q.site())))));
+    }
+
+    /// Closes for good, without asking.
     fn close_tab(&self, i: usize) {
         if i >= self.tabs.borrow().len() {
             return;
@@ -665,7 +856,13 @@ impl App {
             self.tabs.borrow_mut().push(Tab { id: self.number(), ..Default::default() });
             self.active.set(0);
         } else if i == active {
-            self.select(i);
+            // Once the pages opened from the same one are over, back to that one: signing in ends like this.
+            let next = {
+                let tabs = self.tabs.borrow();
+                let beside = gone.opener == 0 || tabs.get(i).is_some_and(|t| t.opener == gone.opener);
+                tabs.iter().position(|t| !beside && t.id == gone.opener).unwrap_or(i)
+            };
+            self.select(next);
         } else {
             if i < active {
                 self.active.set(active - 1);
@@ -788,7 +985,7 @@ impl App {
         let (i, n) = (self.active.get(), self.tabs.borrow().len());
         match cmd {
             Cmd::NewTab => self.new_tab("", i + 1),
-            Cmd::CloseTab => self.close_tab(i),
+            Cmd::CloseTab => self.close_at(i),
             Cmd::ReopenTab => {
                 let page = self.closed.borrow_mut().pop();
                 if let Some(p) = page {
@@ -836,7 +1033,7 @@ impl App {
             },
             Cmd::FullScreen => self.full_screen(!self.full.get()),
             Cmd::DevTools => self.with(|v| unsafe { v.OpenDevToolsWindow() }),
-            Cmd::Print => self.with(|v| unsafe { v.ExecuteScript(w!("print()"), None) }),
+            Cmd::Print => self.with(engine::print),
             Cmd::SleepOthers => {
                 self.rest_tabs(true);
                 self.redraw();
@@ -898,18 +1095,7 @@ impl App {
     /// Closes the tabs from place `from` on, except tab `keep`.
     fn close_others(&self, keep: u32, from: usize) {
         let ids: Vec<u32> = self.tabs.borrow().iter().map(|t| t.id).collect();
-        let Some(k) = ids.iter().position(|id| *id == keep) else { return };
-        if self.active.get() >= from {
-            self.select(k);
-        }
-        let mut n = 0;
-        for i in (from..ids.len()).rev().filter(|i| *i != k) {
-            self.close_tab(i);
-            n += 1;
-        }
-        if n > 1 {
-            self.notice(&format!("{n} schede chiuse. Ctrl+Maiusc+T le riapre, una alla volta."));
-        }
+        self.close(&ids.into_iter().skip(from).rev().filter(|id| *id != keep).collect::<Vec<_>>(), false);
     }
 
     fn tab_menu(&self, i: usize, at: POINT) {
@@ -926,7 +1112,7 @@ impl App {
             Some(0) => { self.select(i); self.run(Cmd::Reload) }
             Some(1) => self.new_tab(&url, i + 1),
             Some(2) => self.mute(i),
-            Some(4) => self.close_tab(i),
+            Some(4) => self.close_at(i),
             Some(5) => self.close_others(id, 0),
             Some(6) => self.close_others(id, i + 1),
             Some(7) => self.run(Cmd::ReopenTab),
@@ -987,6 +1173,9 @@ impl App {
     }
 
     fn sure(&self, question: &str) -> bool {
+        if self.minimised() {
+            let _ = unsafe { ShowWindow(self.hwnd, SW_RESTORE) };
+        }
         unsafe { MessageBoxW(Some(self.hwnd), &HSTRING::from(question), w!("Hasty"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
     }
 
@@ -1118,7 +1307,8 @@ impl App {
             "memoria" => pages::memory(&self.usage()),
             "aiuto" => pages::help(),
             "benvenuto" => pages::welcome(&self.settings.borrow(), &offers(&bookmarks())),
-            _ => pages::settings(&self.settings.borrow(), private),
+            "permessi" => pages::permits(&self.permits.borrow()),
+            _ => pages::settings(&self.settings.borrow(), private, defaults::registered(defaults::ROOT)),
         };
         (if private { html.replacen("<html", "<html class=\"private\"", 1) } else { html }, policy)
     }
@@ -1154,6 +1344,13 @@ impl App {
         let get = |k: &str| m[k].as_str().unwrap_or("").to_string();
         let v = get("v");
         match get("a").as_str() {
+            "set" if get("k").starts_with("permit ") => {
+                let k = get("k");
+                let mut part = k.splitn(3, ' ').skip(1);
+                if let (Some(Ok(kind)), Some(site), Ok(state)) = (part.next().map(str::parse), part.next(), v.parse()) {
+                    self.with(|w| engine::permit(w, kind, site, state));
+                }
+            }
             "set" => if let Some(said) = self.set(&get("k"), &v) { self.tell(id, &said) },
             "forget" => self.change_history(|l| self.take_out(l, &v, false)),
             "undo" => self.put_back(),
@@ -1173,6 +1370,7 @@ impl App {
                 self.later(Later::Do(Cmd::NewTab));
                 self.later(Later::Close(id));
             }
+            "browser" => self.later(Later::Browser(v == "true")),
             "downloads" => self.later(Later::Do(Cmd::Downloads)),
             // The engine stands still while its callback has a dialog open.
             "import" => self.later(Later::Import),
@@ -1452,7 +1650,7 @@ impl App {
 
     fn click(&self, h: Hit) {
         match h {
-            Hit::CloseTab(i) => self.close_tab(i),
+            Hit::CloseTab(i) => self.close_at(i),
             Hit::Plus => self.run(Cmd::NewTab),
             Hit::Back => self.run(Cmd::Back),
             Hit::Forward => self.run(Cmd::Forward),
@@ -1819,7 +2017,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_MBUTTONUP => {
                 if let Hit::Tab(i) | Hit::CloseTab(i) = a.hit(l) {
-                    a.close_tab(i);
+                    a.close_at(i);
                 }
             }
             WM_RBUTTONUP => {
@@ -1882,6 +2080,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 a.save_session();
             }
             WM_TIMER if w.0 == TICK => a.tick(),
+            WM_TIMER if w.0 == LEAVE => a.leave_pages(true),
             WM_LATER => {
                 let next = a.later.borrow_mut().pop_front();
                 match next {
@@ -1892,13 +2091,27 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                             a.close_tab(i);
                         }
                     }
+                    Some(Later::Leave) => a.leave_pages(false),
+                    Some(Later::Notify(id, q)) => a.notifications(id, q),
                     Some(Later::EngineGone) => a.engine_gone(),
                     Some(Later::Import) => a.import(),
                     Some(Later::Export) => a.export(),
+                    Some(Later::Open(words)) => a.open_links(&words),
+                    Some(Later::Browser(on)) => a.browser(on),
                     Some(Later::Press(node)) => a.press(node),
                     Some(Later::Focus(node)) => a.focus(node),
                     None => {}
                 }
+            }
+            WM_COPYDATA => {
+                // Any program can send this: it is a list of addresses and nothing more.
+                let d = &*(l.0 as *const COPYDATASTRUCT);
+                if d.dwData != OPEN || d.cbData > 1 << 16 || d.lpData.is_null() || a.args.private {
+                    return LRESULT(0);
+                }
+                let text = String::from_utf8_lossy(std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize));
+                a.later(Later::Open(text.lines().map(String::from).collect()));
+                return LRESULT(1);
             }
             WM_SETTINGCHANGE => {
                 a.dress();
@@ -1924,13 +2137,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 if loads.iter().any(engine::running) && !a.sure("C'è un download in corso: chiudendo si interrompe.\n\nChiudere lo stesso?") {
                     return LRESULT(0);
                 }
-                a.save_session();
-                let _ = ShowWindow(h, SW_HIDE);
-                let open: Vec<Controller> = a.tabs.borrow_mut().iter_mut().filter_map(|t| t.engine.take()).map(|e| e.0).collect();
-                for c in open {
-                    let _ = c.Close();
-                }
-                let _ = DestroyWindow(h);
+                a.close(&[], true);
             }
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(h, m, w, l),
