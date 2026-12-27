@@ -17,7 +17,7 @@ async function visit(url) {
   const ready = await until(() => p.run(`document.readyState==='complete'&&location.protocol==='https:'&&(document.body?.innerText.length??0)>40`), 30000), ms = Date.now() - t0;
   await wait(3000);
   const where = `[scrollY,...[...document.querySelectorAll('*')].map(e=>e.scrollTop)].reduce((a,b)=>a+b,0)+location.href`;
-  const from = await p.run(where); await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 500, y: 400, deltaX: 0, deltaY: 600 }); await wait(2500);
+  const from = await p.run(where); for (let i = 0; i < 3; i++) { await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 500, y: 400, deltaX: 0, deltaY: 600 }); await wait(1000); }
   const r = await p.run(`({title:document.title,at:location.href,text:document.body.innerText.length,images:[...document.images].filter(i=>i.complete&&i.naturalWidth).length})`), moved = from !== await p.run(where);
   const said = new Set(p.heard.filter(e => e.method === 'Runtime.exceptionThrown').map(e => (e.params.exceptionDetails.exception?.description ?? e.params.exceptionDetails.text).split('\n')[0].slice(0, 160)));
   const lost = p.heard.filter(e => e.method === 'Inspector.targetCrashed').length; p.close();
@@ -29,7 +29,7 @@ try {
   for (const free of [false, true]) {
     b.fresh(free ? 'senza' : 'com-e');
     if (free) { mkdirSync(dirname(b.file('x')), { recursive: true }); writeFileSync(b.file('impostazioni.json'), JSON.stringify({ block_ads: false, tracking: 0 })); }
-    await b.start(['about:blank']); await b.page('about:blank'); await wait(500);
+    await b.start(); await b.page('hasty://benvenuto/'); await wait(500);
     const seen = []; for (const url of sites) seen.push(await visit(url).catch(e => ({ said: new Set([String(e)]) })));
     check(free ? 'the window lived through them again, with no blocks' : 'the window lived through all of them', b.app.exitCode === null); runs.push(seen); await b.stop();
   }

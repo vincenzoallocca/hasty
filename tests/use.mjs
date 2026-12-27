@@ -1,5 +1,5 @@
 // Everyday use on the real EXE: node tests/use.mjs <hasty.exe> [part…]
-// Parts: tabs zoom links media download rest lists limits. All of them take a few minutes, with a local
+// Parts: tabs leave zoom links media access print download rest lists limits. All of them take a few minutes, with a local
 // site, one debug port and data folders of its own; no network, and the real keyboard and mouse stay free.
 import { createServer } from 'node:http';
 import { createServer as secure } from 'node:https';
@@ -20,8 +20,10 @@ const site = createServer({ maxHeaderSize: 200000 }, (q, a) => {
     a.setHeader('content-disposition', 'attachment; filename=lento.bin'); a.setHeader('content-length', big.length);
     a.write(big.subarray(0, big.length / 2)); drip = () => a.end(big.subarray(big.length / 2)); return;
   }
+  if (q.url === '/chiave' && q.headers.authorization !== 'Basic ' + Buffer.from('anna:segreta').toString('base64')) { a.statusCode = 401; a.setHeader('www-authenticate', 'Basic realm="prova"'); return a.end('chiuso'); }
   const name = decodeURIComponent(q.url.slice(1).split(/[?#]/)[0]) || 'casa';
   a.setHeader('content-type', 'text/html; charset=utf-8');
+  if (name === 'modulo') a.write('<!DOCTYPE html><script>onbeforeunload=()=>"aspetta"</script>');
   a.end(`<!DOCTYPE html><title>${name}</title><p>${name}<p><a id=l href="/arrivo" style="font-size:40px">vai</a><p><input id=t>`);
 });
 await new Promise(r => site.listen(0, '127.0.0.1', r));
@@ -67,6 +69,16 @@ const parts = {
     check('it closes', await b.stop() === 0, b.app.exitCode);
   },
 
+  async leave() {
+    await b.start([`${base}/a`, `${base}/modulo`, `${base}/c`]); await b.select(1); await until(async () => (await b.tabs())[1] === '*modulo');
+    const p = await b.talk(await b.page(`${base}/modulo`)); await p.click('#t'); await p.send('Input.insertText', { text: 'a mano' });
+    await b.tabMenu(0, 'Chiudi le altre'); let asks = await b.box(7); await wait(500);
+    check('"Chiudi le altre" asks when one has unsaved work', asks.includes('modifiche non salvate'), asks);
+    check('…and "No" keeps every tab, on the one that asked', (await b.tabs()).length === 3 && (await b.tabs())[1] === '*modulo' && await p.run(`document.querySelector('#t').value`) === 'a mano', await b.tabs());
+    await b.tabMenu(0, 'Chiudi le altre'); asks = await b.box(6); check('…while "Sì" closes them', asks && await b.tabsAre('*a'), await b.tabs());
+    p.close(); check('the window then closes without asking', await b.stop() === 0, b.app.exitCode);
+  },
+
   async zoom() {
     const ratio = u => b.on(u, 'Math.round(devicePixelRatio*100)');
     await b.start([`${base}/a`]); await b.page(`${base}/a`); await wait(500); const plain = await ratio(`${base}/a`);
@@ -95,6 +107,7 @@ const parts = {
     check('…after the one opened before, beside their page', (await b.tabs()).join('|').replace('*', '') === 'a|b|arrivo|arrivo', await b.tabs());
     p.close();
 
+    const room = Number(await b.ps(`[string][H]::SendMessage([IntPtr]${await b.edit()}, 0xD5, [IntPtr]::Zero, [IntPtr]::Zero)`)); check('a long address is not cut when it is pasted', room > 1e6, room);
     // The clipboard is the user's own: touched only when plain text is all there is to put back.
     const was = await b.ps(`$f = @([Windows.Forms.Clipboard]::GetDataObject().GetFormats($false)); if ($f | ? { $_ -notin 'UnicodeText','Text','OEMText','Locale','System.String' }) { 'NO' } else { 'T' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Windows.Forms.Clipboard]::GetText())) }`);
     if (!/^T/.test(was)) return console.log('--   "Incolla e vai" not tried: the clipboard holds more than text'), void await b.stop();
@@ -105,7 +118,7 @@ const parts = {
       await b.select(0); const m = await go(`${base}/incollata`);
       check('"Incolla e vai" goes to the copied address', await until(async () => (await b.tabs())[0] === '*incollata'), [m, await b.tabs()]);
       longest = 0; await go(`${base}/l?${'x'.repeat(50000)}`); await until(() => longest);
-      check('…whole, even with 50000 letters', longest === 50004, longest);
+      check('…whole, even with 50000 letters', longest === 50003, longest);
     } finally { await put(was.slice(1)); }
     await b.stop();
   },
@@ -122,10 +135,37 @@ const parts = {
     await b.stop();
   },
 
+  async access() {
+    // The engine draws this dialog, in the language of Windows: its fields and buttons are taken by place.
+    const fields = () => until(async () => await b.ps(`@(Kind ${b.h} Edit | ? { $_.Current.ClassName -eq 'Textfield' }).Count`) === '2');
+    const fill = async (...words) => { for (const [i, w] of words.entries()) await b.ps(`@(Kind ${b.h} Edit | ? { $_.Current.ClassName -eq 'Textfield' })[${i}].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('${w}')`); await press(0); };
+    const press = i => b.ps(`@(Kind ${b.h} Button | ? { $_.Current.ClassName -eq 'MdTextButton' })[${i}].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()`);
+    await b.start([`${base}/a`]); await b.page(`${base}/a`); await b.type(`${base}/chiave`);
+    check('a site with a password asks for it', await fields()); await press(1);
+    check('"Annulla" shows what the site says without it', await until(() => b.on(`${base}/chiave`, `document.body.innerText==='chiuso'`)));
+    await b.key(0x74); await fields(); await fill('anna', 'sbagliata'); await wait(700); check('a wrong password asks again', await fields());
+    await fill('anna', 'segreta'); check('the right one opens the page', await b.tabsAre('*chiave'), await b.tabs());
+    await b.type(`${base}/chiave?2`); check('…and the next page does not ask', await b.page(`${base}/chiave?2`) && await b.tabsAre('*chiave'), await b.tabs());
+    await b.stop();
+  },
+
+  async print() {
+    await b.start([`${base}/stampa`]); await b.page(`${base}/stampa`); await wait(500);
+    const p = await b.talk(await b.page(`${base}/stampa`)), pdf = Buffer.from((await p.send('Page.printToPDF')).data ?? '', 'base64'); p.close();
+    check('the page becomes a PDF', pdf.subarray(0, 5).toString() === '%PDF-' && pdf.length > 1000, pdf.length);
+    // The menu's own line. Printing or saving from here goes through dialogs of Windows, so it stops at the preview.
+    await b.post(0x111, 115); check('"Stampa…" opens the preview with the page in it', await b.page('edge://print') && await until(async () => (await b.targets('iframe')).some(t => t.url.endsWith('/print.pdf'))));
+    check('…and closing it gives the page back', await until(async () => { await b.invoke('Annulla'); await wait(500); return (await b.targets()).length === 1; }) && await b.tabsAre('*stampa'), await b.tabs()); await b.stop();
+  },
+
   async download() {
     const out = join(b.data, 'scaricati'); mkdirSync(out, { recursive: true });
-    await b.start([`${base}/a`]); const p = await b.talk(await b.page(`${base}/a`)); await wait(500);
-    await p.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: out });
+    // The folder is set in the engine's own file: set through the debug port, the engine would take the
+    // downloads away from the program that holds it, and Hasty would hear of none.
+    await b.start([`${base}/a`]); await b.page(`${base}/a`); await wait(1500); await b.stop();
+    const kept = join(b.data, 'motore/EBWebView/WV2Profile_principale/Preferences'), prefs = JSON.parse(readFileSync(kept));
+    writeFileSync(kept, JSON.stringify({ ...prefs, download: { ...prefs.download, default_directory: out } }));
+    await b.start(); await b.page(`${base}/a`); await wait(500);
     await b.type(`${base}/big`); const got = await until(() => readFileSync(join(out, 'grande.bin')).length === big.length);
     check('the file on disk is the one on the site', got && sum(readFileSync(join(out, 'grande.bin'))) === sum(big), readdirSync(out));
     await b.type(`${base}/slow`); await until(() => drip); await wait(700);
@@ -134,7 +174,7 @@ const parts = {
     drip(); drip = null; await until(() => readFileSync(join(out, 'lento.bin')).length === big.length);
     check('…and the download ends whole', sum(readFileSync(join(out, 'lento.bin'))) === sum(big), readdirSync(out));
     await b.type(`${base}/slow`); await until(() => drip); await wait(700); await b.close(); asks = await b.box(6);
-    check('"Sì" closes it', asks && await until(() => b.app.exitCode === 0, 10000), asks); p.close(); drip(); await b.gone();
+    check('"Sì" closes it', asks && await until(() => b.app.exitCode === 0, 10000), asks); drip(); await b.gone();
     await b.start(); check('the browser starts again with its page', await b.page(`${base}/a`) && await b.tabsAre('*a'), await b.tabs());
     await wait(500); await b.close(); check('…and a download cut short does not hold it any more', await until(() => b.app.exitCode === 0, 8000)); await b.gone();
   },
@@ -177,7 +217,7 @@ const parts = {
     const file = join(b.data, 'fuori.html'), click = s => p.run(`document.querySelector('${s}').click()`), before = b.json('preferiti.json');
     // The dialogs are Windows' own: the name goes in their field, then their first button.
     const choose = async () => { const w = await until(async () => { const w = await b.top('#32770'); return w !== '0' && w; }); await wait(1500);
-      await b.ps(`$e = Kind ${w} Edit | ? { $_.Current.AutomationId -in '1001','1148' } | select -First 1; $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('${file}'); Start-Sleep -m 400; [void][H]::PostMessage([IntPtr]${w}, 0x111, [IntPtr]1, [IntPtr]::Zero)`); };
+      await b.ps(`$e = $AE::FromHandle([IntPtr]${w}).FindAll('Descendants', $All) | ? { $_.Current.AutomationId -in '1001','1148' -and $_.Current.ClassName -eq 'Edit' } | select -First 1; [void][H]::SendMessage([IntPtr]$e.Current.NativeWindowHandle, 0xC, [IntPtr]::Zero, '${file}'); Start-Sleep -m 400; [void][H]::PostMessage([IntPtr]${w}, 0x111, [IntPtr]1, [IntPtr]::Zero)`); };
     await click('[data-a=export]'); await choose(); check('"Esporta" writes the file', await until(() => existsSync(file)) && await b.says('Preferiti salvati in'), readdirSync(b.data));
     for (const _ of before) { await click('[data-a=unstar]'); await wait(300); }
     check('taken out one by one', await until(() => stars() === ''), stars()); await click('#done button'); check('"Annulla" puts the last one back', await until(() => stars() === 'Città & «b»'), stars());
@@ -190,10 +230,10 @@ const parts = {
     await click('[data-a=forget]'); check('one can be taken out', await until(() => visits() === 'a'), visits()); await click('#done button'); check('…and put back', await until(() => visits() === 'aCittà & «b»'), visits());
     await click('[data-a=clear-history]'); await wait(300); check('clearing asks first', visits() !== ''); await wait(300); await click('[data-a=clear-history]'); check('…then clears', await until(() => visits() === ''), visits());
 
-    const set = (k, v) => p.run(`{const c=document.querySelector('#${k}');c.type==='checkbox'?c.checked=${v}:c.value='${v}';c.dispatchEvent(new Event('change',{bubbles:true}))}`);
+    const set = (k, v) => p.run(`{const c=document.querySelector('#${k}');c[c.type==='checkbox'?'checked':'value']=${JSON.stringify(v)};c.dispatchEvent(new Event('change',{bubbles:true}))}`);
     const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', passwords: true };
     await p.send('Page.navigate', { url: 'hasty://impostazioni/' }); await wait(700); for (const [k, v] of Object.entries(all)) { await set(k, v); await wait(150); }
-    p.close(); await wait(500); await b.stop(); await b.start(['hasty://impostazioni/']); p = await b.talk(await b.page('hasty://impostazioni/')); await wait(500);
+    p.close(); await wait(500); await b.stop(); await b.start(); await b.key(0xbc, 1); p = await b.talk(await b.page('hasty://impostazioni/')); await wait(500);
     const kept = await p.run(`Object.fromEntries([...document.querySelectorAll('[data-k]')].map(c=>[c.id,c.type==='checkbox'?c.checked:c.value]))`);
     check('every setting is there after a restart', JSON.stringify(kept) === JSON.stringify(Object.fromEntries(Object.keys(kept).map(k => [k, all[k]]))) && Object.keys(kept).length === 9, kept);
     check('…the tabs are not brought back, and pages are dark', (await b.tabs()).length === 1 && await p.run(`matchMedia('(prefers-color-scheme:dark)').matches`), await b.tabs());
@@ -217,7 +257,7 @@ const parts = {
     await b.key('A', 3); check('all forty are in the list', (await b.menu()).length === 40); await b.pick(17); check('…and one picked there opens', await b.page(`${base}/n17`) && await until(async () => (await b.tabs())[17] === '*n17'), await b.tabs());
     for (const i of [0, 20, 38]) { await b.select(i); await b.page(`${base}/n${i}`); } await b.key('T', 1); check('and one more', await until(async () => (await b.tabs()).length === 41)); await b.key('W', 1); await until(async () => (await b.tabs()).length === 40);
 
-    longest = 0; await b.type(`${base}/l?${'x'.repeat(15000)}`); check('an address of 15000 letters arrives whole', await until(() => longest === 15004), longest);
+    longest = 0; await b.type(`${base}/l?${'x'.repeat(15000)}`); check('an address of 15000 letters arrives whole', await until(() => longest === 15003), longest);
     const words = 'parole '.repeat(4000).trim(); await b.type(words); await wait(1500); check('a search of 28000 letters does not stop it', b.app.exitCode === null && (await b.tabs()).length === 40);
     await wait(1800); await b.stop(); check('the forty are saved', b.json('sessione.json').tabs.length === 40);
 
@@ -232,8 +272,11 @@ const parts = {
     if (existsSync(ssl)) {
       const [k, c] = ['k.pem', 'c.pem'].map(f => join(b.data, f)); execFileSync(ssl, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=altro.example', '-keyout', k, '-out', c], { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
       let served = 0; const bad = secure({ key: readFileSync(k), cert: readFileSync(c) }, (_, a) => { served++; a.end('no'); }); await new Promise(r => bad.listen(0, '127.0.0.1', r));
-      await b.type(`https://127.0.0.1:${bad.address().port}/`); await wait(2500);
-      const lock = await b.ps(`Kind ${b.h} Image | % { $_.Current.Name }`); check('a false certificate is refused, and the bar warns', served === 0 && /certificat|sicur/i.test(lock), [served, lock]); bad.close(); bad.closeAllConnections();
+      const wrong = `https://127.0.0.1:${bad.address().port}/`, lock = () => b.ps(`Kind ${b.h} Image | % { $_.Current.Name }`);
+      await b.type(wrong); check('a false certificate stops before the site', await until(() => b.on(wrong, `!!document.querySelector('#proceed-link')`)) && served === 0, served);
+      await b.on(wrong, `document.querySelector('#details-button').click();document.querySelector('#proceed-link').click()`, true);
+      check('…and whoever goes on is warned in the bar', await until(() => served) && await until(async () => (await lock()).includes('il certificato del sito non è valido')), [served, await lock()]);
+      bad.close(); bad.closeAllConnections();
     } else console.log('--   certificate not tried: no openssl');
     await b.stop();
 

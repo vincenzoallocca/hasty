@@ -19,9 +19,9 @@ export class Browser {
     Object.assign(this, { exe, port, root, data: root, app: null, answers: [] });
     // One PowerShell for the whole run: starting one for each message would take a second each.
     this.hand = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(import.meta.dirname, 'live.ps1')], { stdio: ['pipe', 'pipe', 'inherit'] });
-    createInterface({ input: this.hand.stdout }).on('line', l => this.answers.shift()?.(Buffer.from(l, 'base64').toString()));
+    createInterface({ input: this.hand.stdout }).on('line', l => this.answers.shift()?.(JSON.parse(l)));
   }
-  ps(code) { return new Promise((r, no) => { this.answers.push(r); setTimeout(no, 30000, Error('no answer from the window: ' + code)).unref(); this.hand.stdin.write(Buffer.from(code).toString('base64') + '\n'); }); }
+  ps(code) { return new Promise((r, no) => { this.answers.push(r); setTimeout(no, 30000, Error('no answer from the window: ' + code)).unref(); this.hand.stdin.write(code + '\n'); }); }
   /// From here on, a profile where nothing has happened yet.
   fresh(name) { this.data = join(this.root, name); }
   file(name) { return join(this.data, 'profili/Principale', name); }

@@ -1,4 +1,4 @@
-# The hands of live.mjs: finds the browser's window and sends it messages. A line in, a line out, in base64.
+# The hands of live.mjs: finds the browser's window and sends it messages. A command a line in, its answer as a line of JSON out.
 $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
 Add-Type @'
@@ -48,8 +48,8 @@ $AE = [Windows.Automation.AutomationElement]; $All = [Windows.Automation.Conditi
 function Kind($h, $kind) { $AE::FromHandle([IntPtr]$h).FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [Windows.Automation.ControlType]::$kind))) }
 function Place($h, $e) { $r = $e.Current.BoundingRectangle; [H]::At([IntPtr]$h, $r.X + $r.Width / 3, $r.Y + $r.Height / 2) }
 function Named($h, $n) { $AE::FromHandle([IntPtr]$h).FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::NameProperty, $n))) }
-[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+[Console]::InputEncoding = [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 while ($null -ne ($line = [Console]::In.ReadLine())) {
-  try { $r = & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)))) } catch { $r = "ERR $_" }
-  [Console]::Out.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@($r) -join [char]10))))
+  try { $r = & ([scriptblock]::Create($line)) } catch { $r = "ERR $_" }
+  [Console]::Out.WriteLine((ConvertTo-Json -Compress ([string](@($r) -join [char]10))))
 }
