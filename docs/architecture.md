@@ -44,7 +44,17 @@ The cost of the choice: it is Chromium underneath, and its memory is the engine'
 2. A restored session loads only the open tab.
 3. A hidden tab stops drawing and is told to use less memory, at once.
 4. After 5 minutes (1 when memory is nearly full) it is suspended: it stops working, but keeps most of its memory.
-5. After 15 minutes (5 when four fifths of the memory are taken) it is unloaded, which is what gives memory back, keeping its address and title. Never with typed text, a visible frame from another site (what is typed there cannot be seen) or sound.
+5. After 15 minutes (5 when four fifths of the memory are taken) it is unloaded, which is what gives memory back, keeping its address and title. Never with sound, or with something it would lose: see below.
+
+What a tab is doing is asked of three places, because the engine suspends a page that is recording or in a call without a word:
+
+- `engine::WATCH` runs in every frame, other sites' included. It says once that the user wrote something (real events only: many pages fill and tick their own fields), and every 20 seconds that a microphone, a camera, a shared screen, a call or a video in its own window is in use. A tab that has said so in the last 90 seconds is neither suspended nor unloaded. A page can send these words too; all it gains is that its own tab stays.
+- `engine::sleep` looks at the page just before suspending it. A site allowed to notify stays awake. A PDF, a page that would warn before being left, or one with a filled field where the user has written is suspended but never unloaded.
+- The engine tells of sound. The wait starts again when it stops, so that a pause between two songs is not idleness.
+
+A download goes on after its tab is unloaded: the browser process owns it.
+
+`engine::sleep` also keeps the scroll position and the journey (`rules::Trail`). When the tab is loaded again the page is taken back there as it grows, unless the user moves first, and Back and Forward go through `Trail` where the engine has nothing. Such a step uses `location.replace`, so the engine's own journey never holds the same page twice.
 
 `rules::rest` holds 4 and 5 and is tested. `--minute=2` makes a minute last two seconds, so that `tests/use.mjs` can watch it happen; no page and no link can carry an option.
 

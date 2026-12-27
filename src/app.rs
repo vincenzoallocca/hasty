@@ -672,6 +672,8 @@ impl App {
         let page = self.tab(id, |t| {
             (t.trip == trip).then(|| {
                 t.progress = 0;
+                // A step that led to no page, such as one to a download, was not taken.
+                t.step = None;
                 // The engine tries again by itself and gives up without a reason: the first one stays.
                 if !fault.is_empty() {
                     t.fault = fault;

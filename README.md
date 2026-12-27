@@ -37,7 +37,7 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella c
 - `F1` apre l'aiuto: le risposte alle domande più comuni e tutte le scorciatoie.
 - Finestre private: niente cronologia, cookie o dati su disco.
 - Blocco delle principali reti pubblicitarie e di tracciamento, anche nelle finestre private. Un sito che non funziona si esclude dalle Impostazioni.
-- Schede ferme sospese dopo 5 minuti e poi scaricate, mai se vi trovano testo scritto o se suonano.
+- Schede ferme sospese dopo 5 minuti e poi scaricate. Mai se suonano o usano microfono, fotocamera, schermo, una chiamata o un video in finestra; mai scaricate se ci hai scritto. Una scheda scaricata torna allo stesso punto della pagina, con Indietro e Avanti.
 - La memoria usata è sempre nella barra; un clic mostra quanto pesa la finestra e quanto il motore.
 
 Le scorciatoie sono quelle di Chrome ed Edge. `Maiusc+Esc` apre la pagina Memoria.
@@ -63,7 +63,8 @@ La finestra vuota è stata rimisurata il 27 dicembre: pesava 3 MB, ma la prima p
 - **Il motore è Chromium** (WebView2, aggiornato da Microsoft). La finestra pesa pochi megabyte, le pagine quanto altrove: il risparmio viene dalle schede scaricate o non ancora caricate.
 - **Niente estensioni.** Il motore può caricarle, ma senza pulsanti né finestre, e le ignora nelle finestre private.
 - **La lista dei blocchi è breve** (circa cento reti), non è EasyList: qualche annuncio passa.
-- **Una scheda sospesa non riceve notifiche**; una scaricata perde la cronologia avanti/indietro.
+- **Una scheda scaricata viene riaperta dal sito**: tornano indirizzo, punto della pagina, Indietro e Avanti, non i riquadri che scorrono dentro la pagina né i dati che il sito tiene solo finché la scheda è aperta. Riaprendo Hasty restano solo gli indirizzi.
+- **Un sito a cui permetti le notifiche** non viene mai sospeso, quindi continua a occupare memoria. Gli altri, da sospesi, si fermano: anche un caricamento di file in corso.
 - **L'avviso di modifiche non salvate** non si vede se lo chiede solo un riquadro di un altro sito dentro la pagina.
 - **Il testo scritto** in componenti che il sito tiene chiusi (rari) non si vede: quella scheda potrebbe essere scaricata lo stesso.
 - **La sessione salvata** è quella della prima finestra; quelle aperte con Ctrl+N non vengono riprese.
