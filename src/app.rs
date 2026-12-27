@@ -2208,6 +2208,8 @@ impl App {
 
     fn tick(&self) {
         engine::behind();
+        // A login that never went through is not kept in memory.
+        self.sent.borrow_mut().take_if(|s| s.2.elapsed().as_secs() >= 60);
         self.rest_tabs(false);
         self.weigh();
     }

@@ -3,11 +3,16 @@
 use crate::{
     rules::Cmd,
     store::{escape, Page, Settings, SEARCH},
+    vault::Vault,
 };
 use std::hash::{BuildHasher, Hasher};
 
 /// The page of the first start.
 pub const WELCOME: &str = "hasty://benvenuto/";
+/// The page that brings passwords from other browsers.
+pub const IMPORT: &str = "hasty://importa/";
+/// The name of what the web engine saved before Hasty kept passwords.
+pub const OLD: &str = "Hasty, versione precedente";
 
 /// Another browser found here, and how many of its bookmarks are not in ours yet.
 pub type Offer = (&'static str, usize);
@@ -48,6 +53,9 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,t
 td:first-child,th:first-child{text-align:left;padding-left:0}th{color:var(--soft);font-size:12px;border:0}tfoot td{font-weight:600}
 dl{display:grid;grid-template-columns:minmax(150px,auto) minmax(0,1fr);margin:0}dt,dd{margin:0;padding:6px 0;border-top:1px solid var(--line)}dt{padding-right:16px}
 kbd{font:inherit;background:var(--field);border:1px solid var(--line);padding:1px 7px;white-space:nowrap}
+label{display:block}.boxed{border:1px solid var(--line);padding:16px;margin:16px 0}.boxed ol{margin:0 0 12px;padding-left:20px}
+dialog{width:min(440px,calc(100vw - 40px));background:var(--bg);color:var(--ink);border:1px solid var(--ink);padding:24px}dialog::backdrop{background:#0008}dialog h2{margin:0 0 16px}dialog label{margin:0 0 12px;font-weight:600}dialog input{display:block;width:100%;margin-top:4px}
+.button{display:inline-block;border:1px solid var(--line);background:var(--field);padding:6px 12px;min-height:34px;text-decoration:none}.button:hover{border-color:var(--ink)}.button.main{background:var(--ink);border-color:var(--ink)}button:disabled{color:var(--soft);background:none;border-color:transparent}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;align-items:center}.found{min-height:21px;margin:8px 0}
 #done{position:fixed;left:280px;bottom:24px;max-width:min(560px,calc(100vw - 40px));background:var(--ink);color:var(--bg);display:flex;gap:16px;align-items:center}
 #done:not(:empty){padding:8px 16px;border:1px solid var(--bg)}#done button{background:none;border-color:currentColor;color:inherit;min-height:28px;padding:2px 10px}#done :focus-visible{outline-color:currentColor}
@@ -60,7 +68,19 @@ const $=s=>document.querySelector(s),rows=()=>document.querySelectorAll('li'),fl
 const q=$('input[type=search]'),found=$('#found'),done=$('#done');let timer,back;
 const tell=(text,undo)=>{clearTimeout(timer);done.textContent=text;back=undo;
  if(undo){const b=document.createElement('button');b.textContent='Annulla (Ctrl+Z)';b.dataset.a='undo';done.append(b)}else if(text)timer=setTimeout(tell,6000,'')};
-chrome.webview.addEventListener('message',e=>tell(e.data));
+chrome.webview.addEventListener('message',e=>typeof e.data==='string'?tell(e.data):heard(e.data));
+const card=$('dialog'),byKey=k=>[...rows()].find(li=>li.dataset.key===k);
+const open=(key,site,user,pass)=>{card.dataset.key=key;$('#pw-site').value=site;$('#pw-user').value=user;$('#pw-pass').value=pass;$('#pw-pass').type=key?'password':'text';$('#pw-show').textContent=key?'Mostra':'Nascondi';$('#pw-wrong').textContent='';$('#pw-out').hidden=!key;$('dialog h2').textContent=key?'Modifica la password':'Nuova password';calm($('#pw-out'));card.showModal()};
+const heard=d=>{if(d.open)open(d.open.key,d.open.site,d.open.user,d.open.pass);
+ if(d.wrong)$('#pw-wrong').textContent=d.wrong;
+ if(d.saved){const li=byKey(card.dataset.key);card.close();tell('Password salvata.');if(!li||!card.dataset.key)return location.reload();
+  li.dataset.key=li.querySelector('button').dataset.v=d.saved.key;li.querySelector('b').textContent=d.saved.name;li.querySelector('span').textContent=d.saved.user;delete li.words;li.querySelector('button').focus()}
+ if(d.gone){card.close();byKey(d.gone)?.remove();if(!rows().length)return location.reload();search();q.focus();tell('Password eliminata.')}
+ if(d.guide){for(const g of document.querySelectorAll('[data-guide]'))g.hidden=g.dataset.guide!==d.guide;const g=document.querySelector(`[data-guide="${d.guide}"]`);tell('');g?.scrollIntoView({block:'nearest'});g?.querySelector('button').focus()}
+ if(d.imported){tell('');for(const g of document.querySelectorAll('[data-guide]'))g.hidden=true;$('#result').hidden=false;$('#result p').textContent=d.imported;$('#result').scrollIntoView({block:'nearest'});$('#skip').textContent='Continua'}};
+if(card){card.addEventListener('close',()=>{for(const i of card.querySelectorAll('input'))i.value=''});
+ card.querySelector('form').addEventListener('submit',e=>{e.preventDefault();say('pw-save',JSON.stringify({key:card.dataset.key,site:$('#pw-site').value,user:$('#pw-user').value,pass:$('#pw-pass').value}))})}
+const local={'pw-new':()=>open('','','',''),'pw-close':()=>card.close(),'pw-show':b=>{const p=$('#pw-pass'),on=p.type==='password';p.type=on?'text':'password';b.textContent=on?'Nascondi':'Mostra'},skip:()=>history.length>1?history.back():say('welcome-done')};
 const calm=b=>{if(b.dataset.was){b.textContent=b.dataset.was;delete b.dataset.was}};
 const search=()=>{const words=flat(q.value).split(/\\s+/).filter(Boolean);let n=0,day;
  for(const li of rows()){if(li.className){day=li;day.hidden=true;continue}
@@ -70,7 +90,8 @@ const search=()=>{const words=flat(q.value).split(/\\s+/).filter(Boolean);let n=
 document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const d=b.dataset;
  if(d.sure&&!d.was){d.was=b.textContent;b.textContent=d.sure;tell('Premi di nuovo per confermare.');setTimeout(calm,6000,b);return}
  if(d.was&&e.detail>1)return;
- calm(b);say(d.a,d.v);
+ calm(b);if(local[d.a])return local[d.a](b);
+ say(d.a,d.a==='pw-delete'?card.dataset.key:d.v);
  if(d.a==='undo'){const undo=back;tell('');undo()}
  if(d.a==='sleep-others')setTimeout(say,1500,'refresh');
  if(d.gone){const li=b.closest('li'),list=li.parentNode,next=li.nextSibling,near=[...rows()].filter(r=>!r.hidden&&!r.className);
@@ -90,7 +111,7 @@ fn wrap(current: &str, title: &str, body: &str) -> (String, String) {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u64(crate::store::now());
     let nonce = format!("{:016x}", h.finish());
-    let nav: String = [("impostazioni", "Impostazioni"), ("cronologia", "Cronologia"), ("preferiti", "Preferiti"), ("memoria", "Memoria"), ("aiuto", "Aiuto")]
+    let nav: String = [("impostazioni", "Impostazioni"), ("cronologia", "Cronologia"), ("preferiti", "Preferiti"), ("password", "Password"), ("memoria", "Memoria"), ("aiuto", "Aiuto")]
         .iter()
         .map(|(k, t)| format!("<a href=\"hasty://{k}/\"{}>{t}</a>", if *k == current { " aria-current=\"page\"" } else { "" }))
         .collect();
@@ -141,10 +162,78 @@ pub fn settings(s: &Settings, private: bool, registered: bool) -> (String, Strin
         format!("<input id=\"allow\" data-k=\"allow\" aria-describedby=\"allow-why\" placeholder=\"esempio.it\" spellcheck=\"false\" autocomplete=\"off\" value=\"{}\">", escape(&s.allow.join(", "))));
     b += &row("tracking", "Protezione dal tracciamento", "Limita chi ti segue da un sito all'altro. “Rigorosa” ferma di più, ma alcuni siti possono non funzionare.",
         choice("tracking", &s.tracking.to_string(), &[("Spenta", "0"), ("Di base", "1"), ("Bilanciata", "2"), ("Rigorosa", "3")]));
-    b += &row("passwords", "Proponi di salvare le password", "Restano nel tuo profilo Windows e vengono scritte da sole nei siti. Qui non puoi ancora rivederle.", check("passwords", s.passwords));
+    b += "<h2>Password</h2>";
+    b += &row("save_passwords", "Proponi di salvare le password", "Restano su questo PC, chiuse con il tuo account di Windows, e vengono scritte da sole nei siti.", check("save_passwords", s.save_passwords));
+    b += "<div class=\"acts\"><a class=\"button\" href=\"hasty://importa/\">Importa password</a><a class=\"button\" href=\"hasty://password/\">Vedi e modifica</a></div><h2>Permessi</h2>";
     b += "<p class=\"soft\">Fotocamera, microfono, posizione, notifiche: <a href=\"hasty://permessi/\">che cosa hai permesso a ogni sito</a>.</p>";
-    b += "<h2>Ricominciare da zero</h2><p class=\"soft\">Esci da tutti i siti e perdi ciò che hanno tenuto su questo PC; considera perse anche le password salvate qui. Preferiti e cronologia restano.</p><div class=\"acts\"><button data-a=\"clear-data\" data-sure=\"Conferma: esci da tutti i siti\">Cancella cookie e dati dei siti</button></div>";
+    b += "<h2>Ricominciare da zero</h2><p class=\"soft\">Esci da tutti i siti e perdi ciò che hanno tenuto su questo PC. Restano preferiti, cronologia e le password della pagina <a href=\"hasty://password/\">Password</a>.</p><div class=\"acts\"><button data-a=\"clear-data\" data-sure=\"Conferma: esci da tutti i siti\">Cancella cookie e dati dei siti</button></div>";
     wrap("impostazioni", "Impostazioni", &b)
+}
+
+/// The list, without a single password in it: one comes only when its line is opened.
+pub fn passwords(vault: Option<&Vault>, private: bool) -> (String, String) {
+    let mut b = String::new();
+    let Some(v) = vault else {
+        b += "<p>Le password salvate non si aprono: sono legate a un altro account di Windows, o il file è rovinato. Non le ho toccate.</p><div class=\"acts\"><button data-a=\"pw-reset\" data-sure=\"Conferma: mettile da parte\">Ricomincia da un archivio vuoto</button></div><p class=\"soft\">Il vecchio file resta nella cartella del profilo, con un altro nome.</p>";
+        return wrap("password", "Password", &b);
+    };
+    if private {
+        return wrap("password", "Password", "<p>Questa è una finestra privata: le password salvate vengono scritte nei siti, ma qui non si aggiungono e non si cambiano. Usa una finestra normale.</p>");
+    }
+    if v.logins.is_empty() {
+        b += "<p>Qui troverai le password che salvi. Quando entri in un sito Hasty ti chiede se tenerla, e la volta dopo la scrive da solo.</p><p class=\"soft\">Restano su questo PC, chiuse con il tuo account di Windows.</p>";
+    } else {
+        b += &finder("Cerca un sito o un utente", "Nessuna password con queste parole.");
+    }
+    b += &format!("<div class=\"acts\"><a class=\"button{}\" href=\"hasty://importa/\">Importa password</a><button data-a=\"pw-new\">Aggiungi a mano</button></div><ul>", if v.logins.is_empty() { " main" } else { "" });
+    let mut all: Vec<_> = v.logins.iter().map(|l| (crate::rules::pretty(&l.site), l)).collect();
+    all.sort_by(|a, b| (a.0, &a.1.user).cmp(&(b.0, &b.1.user)));
+    for (name, l) in all {
+        let (key, name, user) = (escape(&format!("{}\n{}", l.site, l.user)), escape(name), escape(&l.user));
+        b += &format!("<li data-key=\"{key}\"><b>{name}</b><span>{user}</span><button data-a=\"pw-open\" data-v=\"{key}\" aria-label=\"Apri {name}, {user}\">Apri</button></li>");
+    }
+    b += "</ul>";
+    if !v.never.is_empty() {
+        b += "<h2>Siti per cui non chiedo</h2>";
+        for s in &v.never {
+            let s = escape(s);
+            b += &format!("<div class=\"row\"><b>{s}</b><button data-a=\"pw-ask\" data-v=\"{s}\">Chiedi di nuovo</button></div>");
+        }
+    }
+    b += "<dialog aria-labelledby=\"pw-title\"><form autocomplete=\"off\"><h2 id=\"pw-title\"></h2><label>Sito<input id=\"pw-site\" spellcheck=\"false\" autocomplete=\"off\"></label><label>Nome utente o email<input id=\"pw-user\" spellcheck=\"false\" autocomplete=\"off\"></label><label>Password<input id=\"pw-pass\" type=\"password\" spellcheck=\"false\" autocomplete=\"off\"></label><p id=\"pw-wrong\" role=\"alert\"></p><div class=\"acts\"><button class=\"main\">Salva</button><button type=\"button\" id=\"pw-show\" data-a=\"pw-show\">Mostra</button><button type=\"button\" data-a=\"pw-close\">Annulla</button><button type=\"button\" id=\"pw-out\" data-a=\"pw-delete\" data-sure=\"Conferma: elimina\">Elimina</button></div></form></dialog>";
+    wrap("password", "Password", &b)
+}
+
+/// How each browser gives its passwords to a file: its page for them, and what to press there.
+const GUIDE: [(&str, &str, &str); 5] = [
+    ("Google Chrome", "chrome://password-manager/settings", "Premi “Scarica file” accanto a “Esporta password”"),
+    ("Mozilla Firefox", "about:logins", "Apri il menu “…” in alto a destra e scegli “Esporta le password”"),
+    ("Microsoft Edge", "edge://settings/passwords", "Cerca “Esporta password” nel menu “…” dell'elenco"),
+    ("Opera", "opera://settings/passwords", "Cerca “Esporta password” accanto all'elenco"),
+    ("Brave", "brave://password-manager/settings", "Premi “Scarica file” accanto a “Esporta password”"),
+];
+
+/// One button for each browser: the found ones first, the others said to be missing.
+pub fn import(found: &[(&str, bool)], old: usize, private: bool) -> (String, String) {
+    if private {
+        return wrap("password", "Importa password", "<p>Da una finestra privata non si importa. Usa una finestra normale.</p>");
+    }
+    let mut b = String::from("<p>Scegli il browser che usavi: copio qui le sue password. In quel browser non cambia niente.</p>");
+    let mut list = found.to_vec();
+    list.sort_by_key(|f| !f.1);
+    if old > 0 {
+        list.insert(0, (OLD, true));
+    }
+    for (name, here) in list {
+        let why = if name == OLD { plural(old, "password salvata", "password salvate") } else if here { "Trovato su questo PC".into() } else { "Non c'è su questo PC".into() };
+        b += &format!("<div class=\"row\"><div><b>{name}</b><p class=\"soft\">{why}</p></div><button{} data-a=\"pw-import\" data-v=\"{name}\">Importa da {name}</button></div>", if here { " class=\"main\"" } else { " disabled" });
+    }
+    b += "<div class=\"row\"><div><b>File CSV</b><p class=\"soft\">Quello che ogni browser sa esportare</p></div><button data-a=\"pw-import\" data-v=\"\">Importa da CSV</button></div>";
+    for (name, page, press) in GUIDE {
+        b += &format!("<section class=\"boxed\" data-guide=\"{name}\" hidden><h2 style=\"margin-top:0\">Con {name} servono tre passaggi</h2><p>Le sue password sono protette in modo che solo {name} possa aprirle, ed è giusto così. Te le dà in un file:</p><ol><li style=\"display:list-item;border:0\">Apri {name}, scrivi <kbd>{page}</kbd> nella barra e premi Invio.</li><li style=\"display:list-item;border:0\">{press}, e salva il file.</li><li style=\"display:list-item;border:0\">Torna qui e scegli quel file.</li></ol><div class=\"acts\"><button data-a=\"pw-browser\" data-v=\"{name}\">Apri {name}</button><button class=\"main\" data-a=\"pw-import\" data-v=\"\">Importa da CSV</button></div></section>");
+    }
+    b += "<section class=\"boxed\" id=\"result\" role=\"status\" hidden><p></p><a class=\"button\" href=\"hasty://password/\">Vedi le password</a></section><div class=\"acts\" style=\"margin-top:24px\"><button id=\"skip\" data-a=\"skip\">Salta</button></div><p class=\"soft\">Le password restano su questo PC, chiuse con il tuo account di Windows. Puoi importarle anche più avanti dalle Impostazioni.</p>";
+    wrap("password", "Importa password", &b)
 }
 
 /// The answers given to the sites, each one still to be changed.
@@ -160,7 +249,7 @@ pub fn permits(list: &[crate::engine::Permit]) -> (String, String) {
     wrap("impostazioni", "Permessi dei siti", &b)
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -179,8 +268,9 @@ pub fn welcome(s: &Settings, found: &[Offer]) -> (String, String) {
     } else if buttons.is_empty() {
         format!("<p>I preferiti di {names} sono qui: li ritrovi in ogni nuova scheda e nella pagina <a href=\"hasty://preferiti/\">Preferiti</a>.</p>")
     } else {
-        format!("<div class=\"acts\">{buttons}</div><p class=\"soft\">Vengono solo copiati: in {names} non cambia niente. Password, cookie e cronologia non vengono letti.</p>")
+        format!("<div class=\"acts\">{buttons}</div><p class=\"soft\">Vengono solo copiati: in {names} non cambia niente.</p>")
     };
+    b += "<h2>Le tue password</h2><p>Hasty le copia dal browser che usavi, e poi le scrive da solo nei siti.</p><div class=\"acts\"><a class=\"button main\" href=\"hasty://importa/\">Importa password</a></div><p class=\"soft\">Puoi saltare questo passo e farlo dopo, dalle Impostazioni.</p>";
     b += &engines(s);
     // The button in evidence is the next thing to do.
     b += &format!("<div class=\"acts\"><button{} data-a=\"welcome-done\">Inizia a navigare</button><a href=\"hasty://aiuto/\">Aiuto e scorciatoie</a></div>", "");
@@ -226,7 +316,8 @@ pub fn help() -> (String, String) {
         <h2>Come risparmio memoria?</h2><p>Di solito non serve fare niente: le schede che non guardi si fermano dopo qualche minuto e più tardi liberano la memoria, prima se il PC è quasi pieno. Il tempo lo scegli nelle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p><p>Per fermarle subito, menu “…” e poi “Sospendi le altre schede”. Il numero nella barra dice quanta memoria usa il browser: un clic apre la pagina <a href=\"hasty://memoria/\">Memoria</a>, che la spiega. Chiudere le schede che non servono resta il modo più sicuro.</p>\
         <h2>Che cosa viene bloccato, e come permetto un sito?</h2><p>Le richieste alle grandi reti di pubblicità e tracciamento, e le finestre che un sito apre senza un tuo clic. Se una pagina non funziona, scrivi il sito in “Siti senza blocco” nelle <a href=\"hasty://impostazioni/\">Impostazioni</a> e ricaricala. Le finestre senza clic restano chiuse per tutti.</p>\
         <h2>Che cosa fa una finestra privata?</h2><p>Si apre con <kbd>Ctrl+Maiusc+N</kbd> ed è rosso scuro. Quando la chiudi spariscono cronologia, cookie e dati dei siti; restano i file scaricati e i preferiti che aggiungi. Non ti nasconde ai siti, a chi gestisce la rete o al tuo operatore.</p>\
-        <h2>Che cosa non fa ancora questo browser?</h2><p>Non ha estensioni, né un account che porti i preferiti su altri dispositivi. Può salvare le password, ma non mostrarle né importarle. All'avvio riapre solo le schede della prima finestra, non quelle delle finestre aperte dopo.</p><h2>Scorciatoie</h2>");
+        <h2>Dove sono le mie password?</h2><p>Nella pagina <a href=\"hasty://password/\">Password</a>: lì le cerchi, le cambi, le elimini e le <a href=\"hasty://importa/\">importi da un altro browser</a>. Sono su questo PC, chiuse con il tuo account di Windows. Se per un sito ne hai più d'una, fai clic sul campo del nome per scegliere.</p>\
+        <h2>Che cosa non fa ancora questo browser?</h2><p>Non ha estensioni, né un account che porti i preferiti su altri dispositivi. All'avvio riapre solo le schede della prima finestra, non quelle delle finestre aperte dopo.</p><h2>Scorciatoie</h2>");
     for (group, keys) in KEYS {
         b += &format!("<h3>{group}</h3><dl>");
         for (keys, what, _) in *keys {
@@ -329,8 +420,10 @@ mod tests {
         let p = Page { url: "https://x/\"><script>alert(1)</script>".into(), title: "</a><img src=x onerror=alert(1)>\"' onfocus=alert(1) x=\"".into(), at: 1 };
         let hostile = Settings { allow: vec!["\"><img src=x onerror=alert(1)>".into()], ..Settings::default() };
         let list = std::slice::from_ref(&p);
+        let secret = Vault { logins: vec![crate::vault::Login { site: p.url.clone(), user: p.title.clone(), pass: "segretissima".into(), at: 1 }], never: vec![p.title.clone()] };
+        assert!(!passwords(Some(&secret), false).0.contains("segretissima"), "the list holds a password");
         let usage = Usage { shell: 1, engine: Vec::new(), tabs: vec![(1, p.title.clone(), "In uso")], free: 1, total: 2 };
-        for (html, policy) in [history(list, 9, true, false), bookmarks(list, &[("Chrome", 2)]), settings(&hostile, false, true), permits(&[("Posizione", 3, p.url.clone(), true)]), memory(&usage), welcome(&hostile, &[("Edge", 1)]), help()] {
+        for (html, policy) in [history(list, 9, true, false), bookmarks(list, &[("Chrome", 2)]), settings(&hostile, false, true), permits(&[("Posizione", 3, p.url.clone(), true)]), memory(&usage), passwords(Some(&secret), false), import(&[("Opera", true)], 1, false), welcome(&hostile, &[("Edge", 1)]), help()] {
             assert!(!html.contains("<img") && !html.contains("<script>alert") && !html.contains("\" onfocus="));
             let nonce = policy.split("nonce-").nth(1).unwrap().split('\'').next().unwrap();
             assert_eq!(html.matches("<script").count(), 1);
