@@ -218,6 +218,8 @@ pub fn run(args: Args) -> Result<()> {
 
         SendMessageW(edit, WM_SETFONT, Some(WPARAM(a.fonts.borrow().text.0 as usize)), None);
         let _ = SetWindowSubclass(edit, Some(address), 1, 0);
+        // Without this a long address is cut where it is pasted, and leads somewhere else.
+        SendMessageW(edit, EM_SETLIMITTEXT, Some(WPARAM(0)), None);
         a.suggestions()?;
         let mut tool = TTTOOLINFOW { cbSize: size_of::<TTTOOLINFOW>() as u32, uFlags: TTF_SUBCLASS | TTF_IDISHWND, hwnd, uId: hwnd.0 as usize, lpszText: PWSTR(-1isize as _), ..Default::default() };
         SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&mut tool as *mut _ as isize)));
@@ -735,7 +737,7 @@ impl App {
         let (mut sleep, mut drop) = (Vec::new(), Vec::new());
         for t in self.tabs.borrow_mut().iter_mut() {
             let (Some(since), Some((c, v))) = (t.hidden, &t.engine) else { continue };
-            let idle = since.elapsed().as_secs() / 60;
+            let idle = since.elapsed().as_secs() / self.args.minute;
             let next = if now && !t.audio && !t.asleep { Rest::Sleep } else { rules::rest(idle, t.asleep, t.audio, t.typed, ram.dwMemoryLoad, after) };
             match next {
                 Rest::Keep => {}
@@ -1778,7 +1780,11 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let hit = a.hit(l);
                 if let (Hit::Tab(from), Hit::Tab(to)) = (a.down.get(), hit) {
                     if from != to && from == a.active.get() && w.0 & 1 != 0 {
-                        a.tabs.borrow_mut().swap(from, to);
+                        // A quick hand skips places: the tabs in between keep their order.
+                        let mut tabs = a.tabs.borrow_mut();
+                        let moved = tabs.remove(from);
+                        tabs.insert(to, moved);
+                        drop(tabs);
                         a.active.set(to);
                         a.down.set(Hit::Tab(to));
                         a.dragged.set(true);
