@@ -4,6 +4,7 @@ mod app;
 mod browsers;
 mod defaults;
 mod engine;
+mod motion;
 mod pages;
 mod paint;
 mod rules;

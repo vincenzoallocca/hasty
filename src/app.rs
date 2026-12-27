@@ -7,6 +7,7 @@ use crate::{
     browsers,
     defaults,
     engine::{self, Controller, Env, Opener, View},
+    motion::{Goal, Motion},
     pages,
     paint::{self, px, Fonts, Hit, Icon, Layout, Look, TabLook, Theme},
     rules::{self, Cmd, Rest, Trail},
@@ -20,7 +21,7 @@ use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     hash::{DefaultHasher, Hasher},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 use windows::{
@@ -47,6 +48,8 @@ pub fn app() -> &'static App {
 pub enum Later { Do(Cmd), Close(u32), Leave, Notify(u32, engine::Question), EngineGone(u32), PageGone(u32, u32), Import, Export, Open(Vec<String>), Browser(bool), Pick(u32, engine::Place, String), Offer, Passwords(String), Press(a11y::Node), Focus(a11y::Node) }
 
 const WM_LATER: u32 = WM_APP + 1;
+/// The screen is ready for the next step of what moves.
+const WM_FRAME: u32 = WM_APP + 2;
 const SAVE: usize = 1;
 const TICK: usize = 2;
 const LEAVE: usize = 3;
@@ -163,6 +166,17 @@ pub struct App {
     /// Windows' own setting for larger text, in hundredths.
     text: Cell<i32>,
     dragged: Cell<bool>,
+    /// Where a tab was pressed, and how far that is from its left side.
+    grab: Cell<Option<(i32, i32)>>,
+    /// Where the tab under the hand is, once it moves.
+    held: Cell<Option<i32>>,
+    motion: RefCell<Motion>,
+    /// Windows was asked for no animation.
+    still: Cell<bool>,
+    /// Asks for one `WM_FRAME`; whether one is on its way; when the last step was.
+    clock: mpsc::Sender<()>,
+    ticking: Cell<bool>,
+    stepped: Cell<Instant>,
     editing: Cell<bool>,
     /// Another program is in front.
     away: Cell<bool>,
@@ -326,7 +340,7 @@ pub fn run(args: Args) -> Result<()> {
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), placed: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
             known: Default::default(), words: Default::default(), drop: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
         }));
@@ -339,7 +353,7 @@ pub fn run(args: Args) -> Result<()> {
         a.suggestions()?;
         let mut tool = TTTOOLINFOW { cbSize: size_of::<TTTOOLINFOW>() as u32, uFlags: TTF_SUBCLASS | TTF_IDISHWND, hwnd, uId: hwnd.0 as usize, lpszText: PWSTR(-1isize as _), ..Default::default() };
         SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&mut tool as *mut _ as isize)));
-        a.frame();
+        a.border();
 
         let mut open: Vec<Page> = if a.settings.borrow().restore { session.tabs } else { Vec::new() };
         let mut active = session.active.min(open.len().saturating_sub(1));
@@ -482,6 +496,43 @@ impl App {
 
     fn redraw(&self) {
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
+        self.stir();
+    }
+
+    /// Something may have to move: takes the first step now and asks for the next.
+    fn stir(&self) {
+        if self.step() && !self.ticking.replace(true) {
+            let _ = self.clock.send(());
+        }
+    }
+
+    fn frame(&self) {
+        if self.step() {
+            // Now, not when the queue is empty: a fast mouse would hold it back.
+            let _ = unsafe { UpdateWindow(self.hwnd) };
+            let _ = self.clock.send(());
+        } else {
+            self.ticking.set(false);
+        }
+    }
+
+    /// One step of what moves; false when all is at rest.
+    fn step(&self) -> bool {
+        let gone = self.stepped.replace(Instant::now()).elapsed().as_secs_f32();
+        // The first step does not wait for the screen, and a long stop is not made up for.
+        let dt = if self.ticking.get() { gone.min(0.05) } else { 0.016 };
+        // Called with the state in use: the next frame finds it free.
+        let (Ok(layout), Ok(tabs), Ok(mut motion)) = (self.layout.try_borrow(), self.tabs.try_borrow(), self.motion.try_borrow_mut()) else { return true };
+        if layout.width == 0 {
+            return false;
+        }
+        let ids: Vec<u32> = tabs.iter().map(|t| t.id).collect();
+        let active = self.active.get();
+        let dirty = motion.step(dt, &Goal { layout: &layout, tabs: &ids, active, hover: self.hover.get(), progress: tabs.get(active).map_or(0, |t| t.progress), editing: self.editing.get(), held: self.held.get(), still: self.still.get() || self.theme.get().contrast });
+        for r in &dirty {
+            let _ = unsafe { InvalidateRect(Some(self.hwnd), Some(&r.win()), false) };
+        }
+        !dirty.is_empty()
     }
 
     fn save_soon(&self) {
@@ -1978,7 +2029,7 @@ impl App {
         unsafe { IsIconic(self.hwnd).as_bool() }
     }
 
-    fn frame(&self) {
+    fn border(&self) {
         unsafe {
             menu_theme(self.theme.get().dark);
             let dark = BOOL(self.theme.get().dark as i32);
@@ -1990,6 +2041,7 @@ impl App {
 
     /// Takes the theme again, after Windows or the settings changed it.
     fn dress(&self) {
+        self.still.set(paint::still());
         let look = self.settings.borrow().look;
         if self.text.replace(paint::text_size()) != self.text.get() {
             self.resize_text();
@@ -2000,7 +2052,7 @@ impl App {
         }
         unsafe {
             let _ = DeleteObject(self.field.replace(CreateSolidBrush(t.field)).into());
-            self.frame();
+            self.border();
             let _ = InvalidateRect(Some(self.edit), None, true);
         }
         self.redraw();
@@ -2026,9 +2078,12 @@ impl App {
         let l = Layout::new(r.right, self.scale(), self.tabs.borrow().len(), notice, items, !blank && self.zoom(&self.url()) != 100);
         let (e, full) = (l.edit, self.full.get());
         let top = if full { 0 } else { l.chrome };
-        *self.layout.borrow_mut() = l;
+        let was = self.layout.replace(l).edit;
         unsafe {
-            let _ = MoveWindow(self.edit, e.x, e.y, e.w, e.h, true);
+            // Moved to where it is, it would blink.
+            if was != e {
+                let _ = MoveWindow(self.edit, e.x, e.y, e.w, e.h, true);
+            }
             let _ = ShowWindow(self.edit, if full { SW_HIDE } else { SW_SHOWNA });
             if let Some(c) = self.controller() {
                 let _ = c.SetBounds(RECT { left: 0, top, right: r.right, bottom: r.bottom });
@@ -2075,7 +2130,7 @@ impl App {
             } else {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW.0 as isize);
                 let _ = SetWindowPlacement(self.hwnd, &self.placed.get());
-                self.frame();
+                self.border();
             }
         }
         self.arrange();
@@ -2110,15 +2165,19 @@ impl App {
             let page = self.controller().is_some();
             let (width, chrome) = { let l = self.layout.borrow(); (l.width, l.chrome) };
             let height = if page { chrome.min(r.bottom) } else { r.bottom };
-            if self.full.get() && page || height <= 0 || width == 0 {
+            // Only what has changed.
+            let (x, y) = (ps.rcPaint.left, ps.rcPaint.top);
+            let (w, h) = (ps.rcPaint.right - x, ps.rcPaint.bottom.min(height) - y);
+            if self.full.get() && page || h <= 0 || w <= 0 || width == 0 {
                 let _ = EndPaint(self.hwnd, &ps);
                 return;
             }
             let back = CreateCompatibleDC(Some(dc));
-            let sheet = CreateCompatibleBitmap(dc, r.right, height);
+            let sheet = CreateCompatibleBitmap(dc, w, h);
             let old = SelectObject(back, sheet.into());
-            self.look(|look| paint::draw(back, height, look));
-            let _ = BitBlt(dc, 0, 0, r.right, height, Some(back), 0, 0, SRCCOPY);
+            let _ = SetViewportOrgEx(back, -x, -y, None);
+            self.look(|look| paint::draw(back, height, look, &self.motion.borrow()));
+            let _ = BitBlt(dc, x, y, w, h, Some(back), x, y, SRCCOPY);
             SelectObject(back, old);
             let _ = DeleteObject(sheet.into());
             let _ = DeleteDC(back);
@@ -2133,7 +2192,7 @@ impl App {
     fn point(&self, h: Hit) {
         if self.hover.replace(h) != h {
             unsafe { SendMessageW(self.tip, TTM_POP, None, None) };
-            self.redraw();
+            self.stir();
         }
     }
 
@@ -2532,6 +2591,14 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                         a.redraw();
                     }
                 }
+                let x = l.0 as i16 as i32;
+                if let (Some((from, side)), Hit::Tab(i)) = (a.grab.get(), a.down.get()) {
+                    if i == a.active.get() && w.0 & 1 != 0 && (a.held.get().is_some() || (x - from).abs() > px(4, a.scale())) {
+                        let end = { let l = a.layout.borrow(); l.tabs.last().map_or(0, |r| r.x) };
+                        a.held.set(Some((x - side).clamp(0, end)));
+                        a.stir();
+                    }
+                }
                 a.point(hit);
                 let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
             }
@@ -2543,6 +2610,8 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 a.down.set(hit);
                 SetCapture(h);
+                let x = l.0 as i16 as i32;
+                a.grab.set(a.layout.borrow().rect(hit).map(|r| (x, x - r.x)));
                 match hit {
                     Hit::Tab(i) if i != a.active.get() => a.select(i),
                     _ => a.redraw(),
@@ -2557,6 +2626,12 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     a.click(hit);
                 }
                 a.redraw();
+            }
+            // Let go, or taken away by another window: the tab slides to its place.
+            WM_CAPTURECHANGED => {
+                a.grab.set(None);
+                a.held.set(None);
+                a.stir();
             }
             WM_MBUTTONUP => {
                 if let Hit::Tab(i) | Hit::CloseTab(i) = a.hit(l) {
@@ -2633,6 +2708,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let _ = KillTimer(Some(h), AGAIN);
                 a.start_engine();
             }
+            WM_FRAME => a.frame(),
             WM_LATER => {
                 let next = a.later.borrow_mut().pop_front();
                 match next {
@@ -2700,6 +2776,23 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         LRESULT(0)
     }
+}
+
+/// Waits for the screen on a thread of its own, so the window never does. Asleep unless something moves.
+fn clock(hwnd: HWND) -> mpsc::Sender<()> {
+    let (ask, asked) = mpsc::channel();
+    let to = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        while asked.recv().is_ok() {
+            let from = Instant::now();
+            // Without a screen to wait for it answers at once.
+            if unsafe { DwmFlush() }.is_err() || from.elapsed() < Duration::from_micros(500) {
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            let _ = unsafe { PostMessageW(Some(HWND(to as _)), WM_FRAME, WPARAM(0), LPARAM(0)) };
+        }
+    });
+    ask
 }
 
 fn edge(scale: i32) -> i32 {

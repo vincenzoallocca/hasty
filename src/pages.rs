@@ -60,6 +60,7 @@ dialog{width:min(440px,calc(100vw - 40px));background:var(--bg);color:var(--ink)
 #done{position:fixed;left:280px;bottom:24px;max-width:min(560px,calc(100vw - 40px));background:var(--ink);color:var(--bg);display:flex;gap:16px;align-items:center}
 #done:not(:empty){padding:8px 16px;border:1px solid var(--bg)}#done button{background:none;border-color:currentColor;color:inherit;min-height:28px;padding:2px 10px}#done :focus-visible{outline-color:currentColor}
 @media(max-width:720px){body{grid-template-columns:minmax(0,1fr);gap:24px;padding:20px 20px 96px}nav{position:static;display:flex;flex-wrap:wrap}nav a{padding:6px 10px}#done{left:20px}}
+@media(prefers-reduced-motion:no-preference){a,button,.button,select,input{transition:color .12s,background-color .12s,border-color .12s}dialog[open],#done:not(:empty){animation:rise .16s ease-out}dialog::backdrop{animation:show .16s}@keyframes rise{from{opacity:0;transform:translateY(8px)}}@keyframes show{from{opacity:0}}}
 @media(forced-colors:active){nav a[aria-current],.main{forced-color-adjust:none;background:Highlight;color:HighlightText;border-color:Highlight}}";
 
 const JS: &str = "

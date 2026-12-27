@@ -1,9 +1,9 @@
 //! Where everything in the window sits, and how it is drawn (plain GDI: no graphics device,
 //! no toolkit, a few hundred kilobytes).
 
-use crate::rules;
+use crate::{motion::Motion, rules};
 use windows::{
-    core::{w, Result, PCWSTR},
+    core::{w, Result, BOOL, PCWSTR},
     Win32::{
         Foundation::*,
         Graphics::{Gdi::*, Imaging::*},
@@ -160,6 +160,12 @@ pub struct Theme {
     pub red: COLORREF,
 }
 
+/// `a` on its way to `b`: 0 is still `a`, 1 is `b`.
+fn mix(a: COLORREF, b: COLORREF, part: f32) -> COLORREF {
+    let one = |s: u32| { let (a, b) = ((a.0 >> s & 255) as f32, (b.0 >> s & 255) as f32); ((a + (b - a) * part).round() as u32) << s };
+    COLORREF(one(0) | one(8) | one(16))
+}
+
 const DARK: Theme = Theme { dark: true, contrast: false, strip: rgb(0x0a0a0a), bar: rgb(0x1c1b1a), field: rgb(0x0a0a0a), ink: rgb(0xf2f0eb), soft: rgb(0xa8a399), line: rgb(0x3a3834), hover: rgb(0x2e2c29), press: rgb(0x3a3834), over: rgb(0xf2f0eb), off: rgb(0x3a3834), red: rgb(0xff5a3d) };
 const LIGHT: Theme = Theme { dark: false, contrast: false, strip: rgb(0xd9d5cb), bar: rgb(0xf2f0eb), field: rgb(0xffffff), ink: rgb(0x0a0a0a), soft: rgb(0x57534c), line: rgb(0xbdb7a9), hover: rgb(0xe2ded5), press: rgb(0xbdb7a9), over: rgb(0x0a0a0a), off: rgb(0xbdb7a9), red: rgb(0xd4200a) };
 /// A private window is oxblood in both themes, so it is never mistaken for the other kind.
@@ -176,6 +182,13 @@ pub fn text_size() -> i32 {
     let (mut v, mut size) = (100u32, 4u32);
     let _ = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Accessibility"), w!("TextScaleFactor"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut size)) };
     v.clamp(100, 225) as i32
+}
+
+/// Windows was asked for no animations.
+pub fn still() -> bool {
+    let mut on = BOOL(1);
+    let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), Default::default()) };
+    !on.as_bool()
 }
 
 pub fn theme(private: bool, look: i32) -> Theme {
@@ -310,9 +323,13 @@ impl Look<'_> {
     }
 }
 
-struct Pen<'a> { dc: HDC, look: &'a Look<'a> }
+struct Pen<'a> { dc: HDC, look: &'a Look<'a>, motion: &'a Motion }
 
 impl Pen<'_> {
+    /// Whether any of it is on the sheet being drawn.
+    fn seen(&self, r: Rect) -> bool {
+        unsafe { RectVisible(self.dc, &r.win()) }.as_bool()
+    }
     fn fill(&self, r: Rect, c: COLORREF) {
         unsafe {
             SetDCBrushColor(self.dc, c);
@@ -370,27 +387,34 @@ impl Pen<'_> {
     }
 }
 
-pub fn draw(dc: HDC, height: i32, look: &Look) {
+pub fn draw(dc: HDC, height: i32, look: &Look, motion: &Motion) {
     unsafe { SetBkMode(dc, TRANSPARENT) };
-    let (l, t, f) = (look.layout, look.theme, look.fonts);
+    let (l, t, f) = (&motion.seen(look.layout), look.theme, look.fonts);
     let p = |v| px(v, l.scale);
-    let pen = Pen { dc, look };
+    let pen = Pen { dc, look, motion };
     let lit = |h: Hit| look.hover == h;
     let starry = look.enabled(Hit::Star);
     let bar = Rect { x: 0, y: l.strip, w: l.width, h: p(44) };
     pen.fill(Rect { x: 0, y: 0, w: l.width, h: l.strip }, t.strip);
     pen.fill(bar, t.bar);
 
-    for (i, (r, tab)) in l.tabs.iter().zip(&look.tabs).enumerate() {
+    // The open one last: while they move it goes over the others.
+    let order = (0..l.tabs.len().min(look.tabs.len())).filter(|i| *i != look.active).chain([look.active]);
+    for i in order {
+        let (Some(r), Some(tab)) = (l.tabs.get(i), look.tabs.get(i)) else { continue };
+        if !pen.seen(*r) {
+            continue;
+        }
         let on = i == look.active;
+        let glow = motion.glow(Hit::Tab(i));
+        let back = if !on { if t.contrast { t.strip } else { mix(t.strip, t.hover, glow) } } else if t.contrast { t.hover } else { t.bar };
+        pen.fill(*r, back);
         let over = lit(Hit::Tab(i)) || lit(Hit::CloseTab(i));
         if over && !on && t.contrast {
             // Filled, it would look like the open one.
             pen.frame(*r, t.hover, p(2));
-        } else if on || over {
-            pen.fill(*r, if on && !t.contrast { t.bar } else { t.hover });
-        } else if i + 1 != look.active {
-            pen.fill(Rect { x: r.x + r.w - 1, y: p(11), w: 1, h: l.strip - p(22) }, t.line);
+        } else if !on && i + 1 != look.active {
+            pen.fill(Rect { x: r.x + r.w - 1, y: p(11), w: 1, h: l.strip - p(22) }, mix(t.line, back, glow));
         }
         let ink = if on && t.contrast { t.over } else if on && look.focused { t.ink } else { t.soft };
         let narrow = r.w < p(76);
@@ -416,24 +440,25 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
         if cross {
             let c = l.close_of(i);
             let hot = lit(Hit::CloseTab(i));
-            if hot {
-                pen.fill(c, if t.contrast { t.bar } else if on { t.hover } else { t.press });
-            }
-            pen.tiny("\u{e711}", c, if hot && t.contrast { t.ink } else { ink });
+            let to = if t.contrast { t.bar } else if on { t.hover } else { t.press };
+            pen.fill(c, mix(back, to, motion.glow(Hit::CloseTab(i))));
+            pen.tiny("\u{e711}", c, if hot && t.contrast { t.ink } else if on { ink } else { mix(back, ink, glow) });
         }
     }
 
     for (h, r) in &l.parts {
         let (h, r) = (*h, *r);
-        if matches!(h, Hit::Lock | Hit::Field | Hit::Star) {
+        if matches!(h, Hit::Lock | Hit::Field | Hit::Star | Hit::Zoom | Hit::CloseNotice) || !pen.seen(r) {
             continue;
         }
         let hot = look.enabled(h) && lit(h);
-        let red = h == Hit::Close && hot && !t.contrast;
-        if hot {
-            pen.fill(r, if red { rgb(0xc42b1c) } else if look.down == h { t.press } else { t.hover });
+        let glow = if look.enabled(h) { motion.glow(h) } else { 0.0 };
+        let red = h == Hit::Close && !t.contrast;
+        if glow > 0.0 {
+            let back = if r.y < l.strip { t.strip } else { t.bar };
+            pen.fill(r, mix(back, if red { rgb(0xc42b1c) } else if look.down == h { t.press } else { t.hover }, glow));
         }
-        let ink = if red { rgb(0xffffff) } else if hot { t.over } else if !look.enabled(h) { t.off } else { t.ink };
+        let ink = if red { mix(t.ink, rgb(0xffffff), glow) } else if hot { t.over } else if !look.enabled(h) { t.off } else { t.ink };
         let glyph = match h {
             Hit::Plus => "\u{e710}", Hit::Back => "\u{e72b}", Hit::Forward => "\u{e72a}",
             Hit::Reload => if look.progress > 0 { "\u{e711}" } else { "\u{e72c}" },
@@ -447,39 +472,37 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
         };
         pen.tiny(tiny, r, ink);
         if h == Hit::Memory {
-            pen.text(look.memory, r, f.small, if hot { t.over } else { t.soft }, DT_CENTER);
+            pen.text(look.memory, r, f.small, mix(t.soft, t.over, glow), DT_CENTER);
         }
     }
 
     let field = l.field;
     pen.fill(field, t.field);
-    pen.frame(field, if look.editing { t.red } else { t.line }, if look.editing { p(2) } else { 1 });
+    pen.frame(field, mix(t.field, t.red, motion.edge), if motion.edge > 0.0 { p(2) } else { 0 });
+    pen.frame(field, mix(t.line, t.red, motion.edge), 1);
     let star = l.parts.iter().find(|(h, _)| *h == Hit::Star).map(|(_, r)| r.inset(p(2)));
     if let Some(r) = star.filter(|_| starry) {
-        if lit(Hit::Star) {
-            pen.fill(r, t.hover);
-        }
+        pen.fill(r, mix(t.field, t.hover, motion.glow(Hit::Star)));
         let c = if lit(Hit::Star) && t.contrast { t.over } else if look.starred { t.red } else { t.soft };
         pen.glyph(if look.starred { "\u{e735}" } else { "\u{e734}" }, r, c);
     }
     if let Some((_, r)) = l.parts.iter().find(|(h, _)| *h == Hit::Zoom) {
         let r = r.inset(p(2));
-        if lit(Hit::Zoom) {
-            pen.fill(r, t.hover);
-        }
+        pen.fill(r, mix(t.field, t.hover, motion.glow(Hit::Zoom)));
         pen.text(&format!("{}%", look.zoom), r, f.small, t.soft, DT_CENTER);
     }
     let (glyph, warns, _) = look.lock();
     pen.glyph(glyph, Rect { x: field.x, y: field.y, w: p(34), h: field.h }, if warns { t.red } else { t.soft });
 
-    if look.progress > 0 {
-        let w = if look.progress == 1 { l.width / 4 } else { l.width * 2 / 3 };
-        pen.fill(Rect { x: 0, y: bar.y + bar.h - p(2), w, h: p(2) }, t.red);
-    } else {
-        pen.fill(Rect { x: 0, y: bar.y + bar.h - 1, w: l.width, h: 1 }, t.line);
+    pen.fill(Rect { x: 0, y: bar.y + bar.h - 1, w: l.width, h: 1 }, t.line);
+    let (far, strong) = motion.line;
+    if strong > 0.0 {
+        let w = (l.width as f32 * far).round() as i32;
+        pen.fill(Rect { x: 0, y: bar.y + bar.h - p(2), w, h: p(2) }, mix(t.bar, t.red, strong));
+        pen.fill(Rect { x: 0, y: bar.y + bar.h - 1, w, h: 1 }, mix(t.line, t.red, strong));
     }
 
-    if !look.notice.is_empty() {
+    if !look.notice.is_empty() && pen.seen(l.notice) {
         pen.fill(l.notice, t.ink);
         let r = Rect { x: p(16), w: l.notice.w - p(64), ..l.notice };
         if pen.lines(look.notice, r, f.text, t.bar, DT_CALCRECT) <= p(24) {
@@ -493,7 +516,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
         pen.tiny("\u{e711}", x, t.bar);
     }
 
-    if height > l.chrome {
+    if height > l.chrome && pen.seen(Rect { x: 0, y: l.chrome, w: l.width, h: height - l.chrome }) {
         start(&pen, height);
     }
     if let Some(r) = l.rect(look.ring) {
@@ -508,7 +531,6 @@ fn start(pen: &Pen, height: i32) {
     let look = pen.look;
     let (l, t, f) = (look.layout, look.theme, look.fonts);
     let p = |v| px(v, l.scale);
-    let lit = |h: Hit| look.hover == h;
     pen.fill(Rect { x: 0, y: l.chrome, w: l.width, h: height - l.chrome }, t.bar);
     let Some(lines) = look.start else { return };
     let x = l.field.x;
@@ -518,13 +540,17 @@ fn start(pen: &Pen, height: i32) {
         pen.lines(why, Rect { x, y: l.chrome + p(80), w: (l.width - x - p(16)).min(p(560)), h: p(80) }, f.text, t.soft, DT_LEFT);
     }
     for (i, (r, (name, host))) in l.items.iter().zip(lines).enumerate() {
-        let hot = lit(Hit::Item(i));
-        if hot {
-            pen.fill(Rect { x: r.x - p(10), w: r.w + p(20), ..*r }, t.hover);
+        if !pen.seen(*r) {
+            continue;
+        }
+        let hot = look.hover == Hit::Item(i);
+        let glow = pen.motion.glow(Hit::Item(i));
+        if glow > 0.0 {
+            pen.fill(Rect { x: r.x - p(10), w: r.w + p(20), ..*r }, mix(t.bar, t.hover, glow));
         }
         let side = (r.w / 3).min(p(190));
         pen.text(name, Rect { w: r.w - side - p(12), ..*r }, f.text, if hot { t.over } else { t.ink }, DT_LEFT);
-        pen.text(host, Rect { x: r.x + r.w - side, w: side, ..*r }, f.small, if hot { t.over } else { t.soft }, DT_RIGHT);
+        pen.text(host, Rect { x: r.x + r.w - side, w: side, ..*r }, f.small, mix(t.soft, t.over, glow), DT_RIGHT);
     }
 }
 
@@ -586,7 +612,11 @@ pub mod tests {
                 sample(width, scale, |l| {
                     (l.theme, l.ring, l.hover) = (theme, ring, Hit::Tab(1));
                     (l.tabs[0].resting, l.tabs[1].audio) = (true, true);
-                }, |look| draw(dc, h, look));
+                }, |look| {
+                    let (mut motion, ids) = (Motion::default(), look.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+                    motion.step(0.0, &crate::motion::Goal { layout: look.layout, tabs: &ids, active: look.active, hover: look.hover, progress: 0, editing: false, held: None, still: true });
+                    draw(dc, h, look, &motion)
+                });
                 let _ = GdiFlush();
                 let bytes = std::slice::from_raw_parts(data as *const u8, (w * h * 4) as usize);
                 let at = sample(width, scale, |_| {}, |l| l.layout.rect(ring)).unwrap();

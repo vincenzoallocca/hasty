@@ -6,6 +6,7 @@ app.rs     the window, tabs, commands (one thread, one App)
 engine.rs  the only file that talks to WebView2
 a11y.rs    names, keyboard and UI Automation for what app.rs draws
 paint.rs   layout, hit testing, themes, GDI drawing
+motion.rs  what glides, and which places have to be drawn again
 rules.rs   pure decisions: address or search, shortcuts, when a tab rests
 store.rs   settings, bookmarks, history, session on disk; reads other browsers' bookmarks
 vault.rs   the saved passwords, closed for this Windows account
@@ -91,6 +92,10 @@ The saved session is still the first window's only. Every window is its own proc
 ## Threads and callbacks
 
 Everything runs on the window's thread. Windows and the engine can call back in while being called, so no `RefCell` borrow is held across such a call. Work asked for inside an engine callback is queued (`Later`) and done after it returns, because the engine waits for its callbacks.
+
+## Motion
+
+`Layout` says where things belong; `Motion` keeps where they are seen and closes part of the gap at each step, by the time gone by. Clicks, the keyboard and screen readers go by `Layout`, so nothing waits for a motion to end. A thread waits for the screen (`DwmFlush`) and posts one `WM_FRAME` each time it is asked; it sleeps when nothing moves. A step invalidates only the places that changed, and `App::paint` draws on a sheet as large as those.
 
 ## Keyboard and screen readers
 
