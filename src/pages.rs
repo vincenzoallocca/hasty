@@ -76,7 +76,7 @@ const heard=d=>{if(d.open)open(d.open.key,d.open.site,d.open.user,d.open.pass);
  if(d.saved){const li=byKey(card.dataset.key);card.close();tell('Password salvata.');if(!li||!card.dataset.key)return location.reload();
   li.dataset.key=li.querySelector('button').dataset.v=d.saved.key;li.querySelector('b').textContent=d.saved.name;li.querySelector('span').textContent=d.saved.user;delete li.words;li.querySelector('button').focus()}
  if(d.gone){card.close();byKey(d.gone)?.remove();if(!rows().length)return location.reload();search();q.focus();tell('Password eliminata.')}
- if(d.guide){for(const g of document.querySelectorAll('[data-guide]'))g.hidden=g.dataset.guide!==d.guide;const g=document.querySelector(`[data-guide="${d.guide}"]`);tell('');g?.scrollIntoView({block:'nearest'});g?.querySelector('button').focus()}
+ if(d.guide){for(const g of document.querySelectorAll('[data-guide]'))g.hidden=g.dataset.guide!==d.guide;const g=document.querySelector('[data-guide]:not([hidden])');tell('');g?.scrollIntoView({block:'nearest'});g?.querySelector('button').focus()}
  if(d.imported){tell('');for(const g of document.querySelectorAll('[data-guide]'))g.hidden=true;$('#result').hidden=false;$('#result p').textContent=d.imported;$('#result').scrollIntoView({block:'nearest'});$('#skip').textContent='Continua'}};
 if(card){card.addEventListener('close',()=>{for(const i of card.querySelectorAll('input'))i.value=''});
  card.querySelector('form').addEventListener('submit',e=>{e.preventDefault();say('pw-save',JSON.stringify({key:card.dataset.key,site:$('#pw-site').value,user:$('#pw-user').value,pass:$('#pw-pass').value}))})}
@@ -272,8 +272,7 @@ pub fn welcome(s: &Settings, found: &[Offer]) -> (String, String) {
     };
     b += "<h2>Le tue password</h2><p>Hasty le copia dal browser che usavi, e poi le scrive da solo nei siti.</p><div class=\"acts\"><a class=\"button main\" href=\"hasty://importa/\">Importa password</a></div><p class=\"soft\">Puoi saltare questo passo e farlo dopo, dalle Impostazioni.</p>";
     b += &engines(s);
-    // The button in evidence is the next thing to do.
-    b += &format!("<div class=\"acts\"><button{} data-a=\"welcome-done\">Inizia a navigare</button><a href=\"hasty://aiuto/\">Aiuto e scorciatoie</a></div>", "");
+    b += "<div class=\"acts\"><button data-a=\"welcome-done\">Inizia a navigare</button><a href=\"hasty://aiuto/\">Aiuto e scorciatoie</a></div>";
     b += "<h2>Che cosa cambia rispetto a prima</h2><p><b>Il numero nella barra</b> è la memoria che il browser sta usando. Un clic mostra da dove viene.</p><p><b>Le schede che non guardi</b> si fermano da sole e si ricaricano quando ci torni.</p><p><b>La pubblicità</b> delle grandi reti è bloccata. Se un sito non va, lo escludi dalle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p>";
     wrap("benvenuto", "Benvenuto", &b)
 }
