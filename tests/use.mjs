@@ -220,7 +220,7 @@ const parts = {
       await b.ps(`$e = $AE::FromHandle([IntPtr]${w}).FindAll('Descendants', $All) | ? { $_.Current.AutomationId -in '1001','1148' -and $_.Current.ClassName -eq 'Edit' } | select -First 1; [void][H]::SendMessage([IntPtr]$e.Current.NativeWindowHandle, 0xC, [IntPtr]::Zero, '${file}'); Start-Sleep -m 400; [void][H]::PostMessage([IntPtr]${w}, 0x111, [IntPtr]1, [IntPtr]::Zero)`); };
     await click('[data-a=export]'); await choose(); check('"Esporta" writes the file', await until(() => existsSync(file)) && await b.says('Preferiti salvati in'), readdirSync(b.data));
     for (const _ of before) { await click('[data-a=unstar]'); await wait(300); }
-    check('taken out one by one', await until(() => stars() === ''), stars()); await click('#done button'); check('"Annulla" puts the last one back', await until(() => stars() === 'Città & «b»'), stars());
+    check('taken out one by one', await until(() => stars() === ''), stars()); await click('#done button'); check('"Annulla" puts the last one back', await until(() => stars() === 'a'), stars());
     await click('[data-a=import]'); await choose(); check('"Importa" brings back the one missing', await b.says('Preferiti aggiunti: 1.') && b.json('preferiti.json').length === 2, stars());
     check('…with title, address and date unchanged', JSON.stringify([...b.json('preferiti.json')].sort((x, y) => x.title < y.title ? 1 : -1)) === JSON.stringify([...before].sort((x, y) => x.title < y.title ? 1 : -1)), [before, b.json('preferiti.json')]);
     p.close();
@@ -275,7 +275,7 @@ const parts = {
       const wrong = `https://127.0.0.1:${bad.address().port}/`, lock = () => b.ps(`Kind ${b.h} Image | % { $_.Current.Name }`);
       await b.type(wrong); check('a false certificate stops before the site', await until(() => b.on(wrong, `!!document.querySelector('#proceed-link')`)) && served === 0, served);
       await b.on(wrong, `document.querySelector('#details-button').click();document.querySelector('#proceed-link').click()`, true);
-      check('…and whoever goes on is warned in the bar', await until(() => served) && await until(async () => (await lock()).includes('il certificato del sito non è valido')), [served, await lock()]);
+      check('…and whoever goes on is warned in the bar', await until(() => served) && await until(async () => (await lock()).includes('il sito non riesce a dimostrare chi è')), [served, await lock()]);
       bad.close(); bad.closeAllConnections();
     } else console.log('--   certificate not tried: no openssl');
     await b.stop();
@@ -284,7 +284,7 @@ const parts = {
     const me = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`, dir = join(b.data, 'profili/Principale');
     execFileSync('icacls', [dir, '/deny', `${me}:(OI)(CI)(WD,AD,WEA,WA,D,DC)`], { stdio: 'ignore' });
     try {
-      await b.start([`${base}/a`]); check('with a folder it cannot write, pages still open', await b.page(`${base}/a`)); check('…and it says so', await b.says('Non riesco a salvare su disco', 10000), await b.ps(`Kind ${b.h} Text | % { $_.Current.Name }`));
+      await b.start([`${base}/a`]); check('with a folder it cannot write, pages still open', await b.page(`${base}/a`)); check('…and it says so', await b.says('Non riesco a salvare.', 10000), await b.ps(`Kind ${b.h} Text | % { $_.Current.Name }`));
       await b.key('D', 1); await b.key(0xbb, 1); await wait(500); check('…and goes on', b.app.exitCode === null && await b.page(`${base}/a`)); await b.stop();
     } finally { execFileSync('icacls', [dir, '/remove:d', me], { stdio: 'ignore' }); }
     const notDir = join(b.root, 'file'); writeFileSync(notDir, 'x'); b.start([], { data: notDir }).catch(() => {}); await wait(500);

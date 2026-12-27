@@ -348,6 +348,12 @@ impl Pen<'_> {
             DrawTextW(self.dc, &mut s, &mut r.win(), how | DT_WORDBREAK | DT_NOPREFIX)
         }
     }
+    /// Drawn twice: smoothed, the slanted lines of a small cross are too pale to be seen in one pass.
+    fn tiny(&self, sign: &str, r: Rect, ink: COLORREF) {
+        for _ in 0..2 {
+            self.text(sign, r, self.look.fonts.tiny, ink, DT_CENTER);
+        }
+    }
     fn glyph(&self, s: &str, r: Rect, c: COLORREF) {
         self.text(s, r, self.look.fonts.icon, c, DT_CENTER | DT_NOCLIP);
     }
@@ -403,7 +409,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
             let mark = if tab.muted { "\u{e74f}" } else if tab.audio { "\u{e767}" } else if tab.resting { "\u{e708}" } else { "" };
             if !mark.is_empty() {
                 end -= p(20);
-                pen.text(mark, Rect { x: end, y: 0, w: p(20), h: l.strip }, f.tiny, ink, DT_CENTER);
+                pen.tiny(mark, Rect { x: end, y: 0, w: p(20), h: l.strip }, ink);
             }
             pen.text(tab.title, Rect { x, y: 0, w: end - x, h: l.strip }, f.text, ink, DT_LEFT);
         }
@@ -413,7 +419,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
             if hot {
                 pen.fill(c, if t.contrast { t.bar } else if on { t.hover } else { t.press });
             }
-            pen.text("\u{e711}", c, f.tiny, if hot && t.contrast { t.ink } else { ink }, DT_CENTER);
+            pen.tiny("\u{e711}", c, if hot && t.contrast { t.ink } else { ink });
         }
     }
 
@@ -439,7 +445,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
             Hit::Min => "\u{e921}", Hit::Max => if look.maximised { "\u{e923}" } else { "\u{e922}" }, Hit::Close => "\u{e8bb}",
             _ => "",
         };
-        pen.text(tiny, r, f.tiny, ink, DT_CENTER);
+        pen.tiny(tiny, r, ink);
         if h == Hit::Memory {
             pen.text(look.memory, r, f.small, if hot { t.over } else { t.soft }, DT_CENTER);
         }
@@ -484,7 +490,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
             pen.lines(look.notice, Rect { y: r.y + (r.h - h) / 2, h, ..r }, f.small, t.bar, DT_END_ELLIPSIS);
         }
         let x = Rect { x: l.width - p(42), w: p(36), ..l.notice };
-        pen.text("\u{e711}", x, f.tiny, t.bar, DT_CENTER);
+        pen.tiny("\u{e711}", x, t.bar);
     }
 
     if height > l.chrome {
