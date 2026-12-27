@@ -38,6 +38,7 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella c
 - Finestre private: niente cronologia, cookie o dati su disco.
 - Blocco delle principali reti pubblicitarie e di tracciamento, anche nelle finestre private. Un sito che non funziona si esclude dalle Impostazioni.
 - Schede ferme sospese dopo 5 minuti e poi scaricate. Mai se suonano o usano microfono, fotocamera, schermo, una chiamata o un video in finestra; mai scaricate se ci hai scritto. Una scheda scaricata torna allo stesso punto della pagina, con Indietro e Avanti.
+- Le password: le salva, le scrive da solo nei siti, le cerchi e le modifichi nella pagina Password. Si importano con un clic da Firefox e, dove il browser lo permette, da Chrome, Edge, Brave e Opera; altrimenti da un file CSV.
 - La memoria usata è sempre nella barra; un clic mostra quanto pesa la finestra e quanto il motore.
 
 Le scorciatoie sono quelle di Chrome ed Edge. `Maiusc+Esc` apre la pagina Memoria.
@@ -54,7 +55,7 @@ Misurata il 26 dicembre 2026 su un PC con Windows 11 e 8 GB: memoria privata di 
 | 4 pagine aperte | 390 MB | 406 MB |
 | Riaperto con le stesse 4 schede | 202 MB | non misurato |
 
-Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderne tre su quattro le ferma, ma da solo ha liberato appena 4 MB. L'EXE pesa 725 KB.
+Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderne tre su quattro le ferma, ma da solo ha liberato appena 4 MB. L'EXE pesa 840 KB.
 
 La finestra vuota è stata rimisurata il 27 dicembre: pesava 3 MB, ma la prima pagina doveva aspettare l'avvio del motore. Ora il motore si prepara mentre scrivi: da Invio alla prima immagine, con una pagina su questo PC, passano circa 0,14 secondi invece di 0,47.
 
@@ -68,7 +69,9 @@ La finestra vuota è stata rimisurata il 27 dicembre: pesava 3 MB, ma la prima p
 - **L'avviso di modifiche non salvate** non si vede se lo chiede solo un riquadro di un altro sito dentro la pagina.
 - **Il testo scritto** in componenti che il sito tiene chiusi (rari) non si vede: quella scheda potrebbe essere scaricata lo stesso.
 - **La sessione salvata** è quella della prima finestra; quelle aperte con Ctrl+N non vengono riprese.
-- **Le password** si possono salvare ma non rivedere né importare.
+- **Le password di Chrome, Edge e Brave** spesso sono chiuse in modo che solo quel browser possa aprirle. Hasty non aggira questa protezione: ti guida a esportarle in un CSV e poi ti propone di eliminare il file. Lo stesso vale per un Firefox con la password principale.
+- **Chi usa il tuo account di Windows già aperto** può leggere le password salvate: Hasty non chiede il PIN prima di mostrarle. Il file `password.dat` non si apre su un altro PC o con un altro account.
+- **I login dentro componenti chiusi** (shadow DOM), come quello di Reddit, non vengono riconosciuti. Non ci sono passkey né un generatore di password.
 - **I lettori di schermo** trovano nomi, stati e comandi di schede e pulsanti e il nome del campo dell'indirizzo (provato con UI Automation); nessuno ha ancora usato la finestra ascoltandola.
 - Solo in italiano, solo Windows x64. L'EXE non è firmato.
 

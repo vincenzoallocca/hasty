@@ -66,6 +66,16 @@ The welcome (`hasty://benvenuto/`) is a page and not part of the start page, whi
 
 The help page lists every shortcut with the command it runs. A test presses each one through `rules::shortcut`, and fails when a shortcut or a menu line is missing from the page.
 
+## Passwords
+
+`vault.rs` keeps them in one file, `password.dat`, closed whole with DPAPI for this Windows account. It is read when a page asks for a login or the list is opened, and dropped at once. A file that does not open is never written over.
+
+`engine::LOGIN` runs in web pages and only says things: a login is empty, a login was sent, its field has gone. The answer goes back as a script that first checks the page's origin (`engine::fill`), never as a message, which the page could listen to. A login fits a page with the same host and port, `www.` aside, and one saved over https is never given to http. The offer to save waits until the password field has gone, so a refused password is not offered.
+
+The list holds no password; one reaches the page only when its line is opened.
+
+`browsers.rs` reads the others, after a click on their name. Chromium's files open with the DPAPI key kept beside them; entries marked `v20` are closed for that browser alone and are left there, with the way to export them. Firefox's are opened by its own `nss3.dll`, from `logins.db` or `logins.json`, whichever its preferences say is in use. SQLite is the one inside Windows. None of these libraries is loaded before the click.
+
 ## Closing
 
 The engine closes a page without its `beforeunload`. Its own way of asking (`Page.close`) runs the page's farewell as soon as it is allowed to, so a window with many tabs could not be called off half way. `App::close` instead sends every page the event itself, shows one question on the first page that objects, and touches nothing until the user has answered. A page that says nothing for three seconds counts as stuck and gets the question too: it can never hold the window. Pages nobody has clicked or typed in have no say, as in Chromium.

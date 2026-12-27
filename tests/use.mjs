@@ -156,7 +156,7 @@ const parts = {
     const p = await b.talk(await b.page(`${base}/stampa`)), pdf = Buffer.from((await p.send('Page.printToPDF')).data ?? '', 'base64'); p.close();
     check('the page becomes a PDF', pdf.subarray(0, 5).toString() === '%PDF-' && pdf.length > 1000, pdf.length);
     // The menu's own line. Printing or saving from here goes through dialogs of Windows, so it stops at the preview.
-    await b.post(0x111, 115); check('"Stampa…" opens the preview with the page in it', await b.page('edge://print') && await until(async () => (await b.targets('iframe')).some(t => t.url.endsWith('/print.pdf'))));
+    await b.post(0x111, 116); check('"Stampa…" opens the preview with the page in it', await b.page('edge://print') && await until(async () => (await b.targets('iframe')).some(t => t.url.endsWith('/print.pdf'))));
     check('…and closing it gives the page back', await until(async () => { await b.invoke('Annulla'); await wait(500); return (await b.targets()).length === 1; }) && await b.tabsAre('*stampa'), await b.tabs()); await b.stop();
   },
 
@@ -235,7 +235,7 @@ const parts = {
       if (media[n]) { const got = await b.on(local(n), media[n], true); check(`(${n} is in use)`, got === 1 || got === 'connected', got); }
       if (n === 'video') check('(video is in its own window)', await b.on(local(n), `(async()=>{const x=c.getContext('2d');setInterval(()=>x.fillRect(Math.random()*99,0,9,9),100);v.srcObject=c.captureStream(10);await v.play();await v.requestPictureInPicture();return 1})()`, true) === 1);
     }
-    await b.post(0x111, 117); await wait(3000);
+    await b.post(0x111, 118); await wait(3000);
     const now = await b.tabs(), rests = n => now[names.indexOf(n)].endsWith(', sospesa');
     for (const n of ['vuota', 'riempita', 'dentro', 'avvisa', 'tornata']) check(`${n}: suspended when asked`, rests(n), now);
     for (const n of [...Object.keys(media), 'video']) check(`${n}: never suspended while in use`, !rests(n), now);
@@ -415,7 +415,7 @@ const parts = {
     await b.start([`${base}/a`]); check('it starts with every file ruined', await b.page(`${base}/a`) && await b.tabsAre('*a'), await b.tabs());
     check('…and sets them aside', names.every(n => existsSync(join(profile, `${n}.bad`))), readdirSync(profile)); await b.stop();
     writeFileSync(join(profile, 'sessione.json'), JSON.stringify({ tabs: [{ url: `${base}/b` }, { url: 'http://[' }], active: 99, window: [2147483647, -2147483648, -5, 3, 7] })); writeFileSync(join(profile, 'zoom.json'), '{"127.0.0.1":-50}');
-    await b.start(); check('numbers that make no sense do not stop it', (await b.tabs()).length === 2, await b.tabs()); await b.select(0); check('…and the good tab opens', await b.page(`${base}/b`), await b.tabs()); await b.stop();
+    writeFileSync(join(profile, 'impostazioni.json'), '{"import_seen":true}'); await b.start(); check('numbers that make no sense do not stop it', (await b.tabs()).length === 2, await b.tabs()); await b.select(0); check('…and the good tab opens', await b.page(`${base}/b`), await b.tabs()); await b.stop();
 
     // Forty tabs from a session: only the open one is loaded.
     writeFileSync(join(profile, 'zoom.json'), '{}');

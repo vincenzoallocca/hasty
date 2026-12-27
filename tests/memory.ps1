@@ -28,7 +28,7 @@ if ($Kind -eq "hasty") {
   }
   Start-Sleep $Settle; Say "4 pages open"
   # 100 + the place of "Sospendi le altre schede" in app::MENU.
-  [void][M]::PostMessage($h, 0x111, [IntPtr]117, [IntPtr]0); Start-Sleep 12; Say "3 of 4 suspended"
+  [void][M]::PostMessage($h, 0x111, [IntPtr]118, [IntPtr]0); Start-Sleep 12; Say "3 of 4 suspended"
   [void]$p.CloseMainWindow(); [void]$p.WaitForExit(5000); Start-Sleep 2
   $p = Start-Process $Exe "--data=$data" -PassThru; Start-Sleep 12; Say "same session, reopened"
 } else {

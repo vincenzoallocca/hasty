@@ -53,7 +53,7 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,t
 td:first-child,th:first-child{text-align:left;padding-left:0}th{color:var(--soft);font-size:12px;border:0}tfoot td{font-weight:600}
 dl{display:grid;grid-template-columns:minmax(150px,auto) minmax(0,1fr);margin:0}dt,dd{margin:0;padding:6px 0;border-top:1px solid var(--line)}dt{padding-right:16px}
 kbd{font:inherit;background:var(--field);border:1px solid var(--line);padding:1px 7px;white-space:nowrap}
-label{display:block}.boxed{border:1px solid var(--line);padding:16px;margin:16px 0}.boxed ol{margin:0 0 12px;padding-left:20px}
+label{display:block}.boxed{border:1px solid var(--line);padding:16px;margin:16px 0}
 dialog{width:min(440px,calc(100vw - 40px));background:var(--bg);color:var(--ink);border:1px solid var(--ink);padding:24px}dialog::backdrop{background:#0008}dialog h2{margin:0 0 16px}dialog label{margin:0 0 12px;font-weight:600}dialog input{display:block;width:100%;margin-top:4px}
 .button{display:inline-block;border:1px solid var(--line);background:var(--field);padding:6px 12px;min-height:34px;text-decoration:none}.button:hover{border-color:var(--ink)}.button.main{background:var(--ink);border-color:var(--ink)}button:disabled{color:var(--soft);background:none;border-color:transparent}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;align-items:center}.found{min-height:21px;margin:8px 0}
@@ -230,7 +230,7 @@ pub fn import(found: &[(&str, bool)], old: usize, private: bool) -> (String, Str
     }
     b += "<div class=\"row\"><div><b>File CSV</b><p class=\"soft\">Quello che ogni browser sa esportare</p></div><button data-a=\"pw-import\" data-v=\"\">Importa da CSV</button></div>";
     for (name, page, press) in GUIDE {
-        b += &format!("<section class=\"boxed\" data-guide=\"{name}\" hidden><h2 style=\"margin-top:0\">Con {name} servono tre passaggi</h2><p>Le sue password sono protette in modo che solo {name} possa aprirle, ed è giusto così. Te le dà in un file:</p><ol><li style=\"display:list-item;border:0\">Apri {name}, scrivi <kbd>{page}</kbd> nella barra e premi Invio.</li><li style=\"display:list-item;border:0\">{press}, e salva il file.</li><li style=\"display:list-item;border:0\">Torna qui e scegli quel file.</li></ol><div class=\"acts\"><button data-a=\"pw-browser\" data-v=\"{name}\">Apri {name}</button><button class=\"main\" data-a=\"pw-import\" data-v=\"\">Importa da CSV</button></div></section>");
+        b += &format!("<section class=\"boxed\" data-guide=\"{name}\" hidden><h2 style=\"margin-top:0\">Con {name} servono tre passaggi</h2><p>Le sue password sono protette in modo che solo {name} possa aprirle. Te le dà in un file:</p><p>1. Apri {name}, scrivi <kbd>{page}</kbd> nella barra e premi Invio.</p><p>2. {press}, e salva il file.</p><p>3. Torna qui e scegli quel file.</p><div class=\"acts\"><button data-a=\"pw-browser\" data-v=\"{name}\">Apri {name}</button><button class=\"main\" data-a=\"pw-import\" data-v=\"\">Importa da CSV</button></div></section>");
     }
     b += "<section class=\"boxed\" id=\"result\" role=\"status\" hidden><p></p><a class=\"button\" href=\"hasty://password/\">Vedi le password</a></section><div class=\"acts\" style=\"margin-top:24px\"><button id=\"skip\" data-a=\"skip\">Salta</button></div><p class=\"soft\">Le password restano su questo PC, chiuse con il tuo account di Windows. Puoi importarle anche più avanti dalle Impostazioni.</p>";
     wrap("password", "Importa password", &b)

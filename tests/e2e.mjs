@@ -50,7 +50,9 @@ const saved = () => JSON.parse(readFileSync(join(data, 'profili/Principale/sessi
 const visits = () => { const f = join(data, 'profili/Principale/history.jsonl'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).length : 0; };
 
 // A made-up Chrome beside the browser under test, so the real one's bookmarks are never read.
-process.env.LOCALAPPDATA = join(data, 'altri');
+process.env.LOCALAPPDATA = process.env.APPDATA = join(data, 'altri');
+// Used profiles are offered other browsers' passwords once; tests/use.mjs checks that.
+for (const d of ['', 'giorno']) { const f = join(data, d, 'profili/Principale'); mkdirSync(f, { recursive: true }); writeFileSync(join(f, 'impostazioni.json'), '{"import_seen":true}'); }
 const chrome = join(process.env.LOCALAPPDATA, 'Google/Chrome/User Data/Profile 1'), url = (name, url) => ({ type: 'url', name, url });
 mkdirSync(chrome, { recursive: true });
 writeFileSync(join(chrome, 'Bookmarks'), JSON.stringify({ roots: { bookmark_bar: { children: [url('Uno', `${base}/`),
@@ -92,12 +94,12 @@ try {
   await p.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: data });
   const shows = type(app, `${base}/file`);
   check('a download leaves the page\'s own address in the bar', shows.endsWith('/file') && await until(() => type(app, null) === base), type(app, null));
-  const typed = readFileSync('src/engine.rs', 'utf8').match(/w!\("(\(\(\)=>\{try\{const plain.*)"\);/)[1];
-  check('an untouched page has no typed text', await p.run(typed) === 0);
+  const typed = readFileSync('src/engine.rs', 'utf8').match(/const LOOK: &str = concat!\("(.*?WROTE&&typed\(document\))/)[1].replace('WROTE', 'true') + ']}catch(_){return [2]}})()[0]';
+  check('an untouched page has no typed text', await p.run(typed) === false, await p.run(typed));
   await p.run(`{const a=document.createElement('textarea');a.id='c';document.body.append(a);a.value=a.defaultValue='commento'}`);
-  check('typed text is seen even when the page copies it to the default', await p.run(typed) === 1);
+  check('typed text is seen even when the page copies it to the default', await p.run(typed) === true);
   await p.run(`c.remove();{const h=document.createElement('div');h.id='h';document.body.append(h);h.attachShadow({mode:'open'}).innerHTML='<input value=x>'}`);
-  check('…and inside a component', await p.run(typed) === 1); await p.run('h.remove()');
+  check('…and inside a component', await p.run(typed) === true); await p.run('h.remove()');
   await p.run(`document.querySelector('#w').onclick=e=>{e.preventDefault();const w=open('/bank');setTimeout(()=>{w.location='about:blank';setTimeout(()=>{w.document.body.innerHTML='<h1>falso</h1>';w.document.title='falso'},500)},900)}`);
   for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 });
   await wait(4000); const fake = type(app, null);
