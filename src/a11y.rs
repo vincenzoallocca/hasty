@@ -243,6 +243,7 @@ impl App {
 
     /// What an empty field asks for. Windows' own hint is one grey for every ground: 2.7:1 on the dark one.
     pub(super) fn hint(&self) {
+        self.hinted.set(true);
         let (font, colour) = (self.fonts.borrow().text, self.theme.get().soft);
         unsafe {
             let (mut r, mut text) = (RECT::default(), w!("Cerca o scrivi un indirizzo").as_wide().to_vec());
@@ -529,7 +530,7 @@ mod tests {
             (l.url, l.start, l.notice, l.progress, l.starred, l.warn) = ("https://haste.it/", None, "", 1, true, true);
             (l.tabs[0].audio, l.tabs[0].muted) = (true, true);
         });
-        for there in ["Posta in arrivo, muta", "Ferma il caricamento", "Togli dai preferiti", "Attenzione: il certificato del sito non è valido"] {
+        for there in ["Posta in arrivo, muta", "Ferma il caricamento", "Togli dai preferiti", "Attenzione: il sito non riesce a dimostrare chi è"] {
             assert!(page.iter().any(|n| n == there), "{there} is not in {page:?}");
         }
         assert!(!page.iter().any(|n| n == "Riprendi da qui" || n.is_empty()));

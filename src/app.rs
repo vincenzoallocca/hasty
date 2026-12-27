@@ -70,6 +70,8 @@ struct Tab {
     trip: u64,
     /// What is on screen is the engine's error page.
     failed: bool,
+    /// Why it did not come and what to do, over the engine's own page.
+    fault: &'static str,
     hidden: Option<Instant>,
 }
 
@@ -97,6 +99,8 @@ pub struct App {
     fonts: RefCell<Fonts>,
     theme: Cell<Theme>,
     field: Cell<HBRUSH>,
+    /// The field is empty and shows its hint.
+    hinted: Cell<bool>,
     hover: Cell<Hit>,
     down: Cell<Hit>,
     /// The part drawn by hand that has the keyboard, if one has.
@@ -135,7 +139,7 @@ pub const MENU: &[(Cmd, &str)] = &[
     (Cmd::FullScreen, "Schermo intero\tF11"), (Cmd::Print, "Stampa…\tCtrl+P"), (Cmd::Find, ""),
     (Cmd::SleepOthers, "Sospendi le altre schede"), (Cmd::Memory, "Memoria\tMaiusc+Esc"), (Cmd::Find, ""),
     (Cmd::DevTools, "Strumenti di sviluppo\tF12"), (Cmd::Settings, "Impostazioni\tCtrl+,"), (Cmd::Help, "Aiuto\tF1"), (Cmd::Find, ""),
-    (Cmd::Quit, "Esci\tCtrl+Maiusc+Q"),
+    (Cmd::Quit, "Chiudi la finestra\tCtrl+Maiusc+Q"),
 ];
 const MENU_ID: usize = 100;
 const CF_UNICODETEXT: u32 = 13;
@@ -209,7 +213,7 @@ pub fn run(args: Args) -> Result<()> {
             hwnd, edit, tip, first, store,
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
-            layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
+            layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
             hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), later: Default::default(),
             known: Default::default(), words: Default::default(), drop: Default::default(), removed: Default::default(), args,
@@ -253,6 +257,7 @@ pub fn run(args: Args) -> Result<()> {
         a.arrange();
         let _ = ShowWindow(hwnd, how);
         a.select(active);
+        a.weigh();
         engine::start(&base.join("motore")).map_err(|e| Error::new(e.code(), format!("Manca il motore web WebView2 di Microsoft, che fa parte di Windows 11. Si reinstalla da go.microsoft.com/fwlink/p/?LinkId=2124703\n\n{}", e.message())))?;
         SetTimer(Some(hwnd), TICK, 10_000, None);
 
@@ -337,6 +342,12 @@ impl App {
         self.arrange();
     }
 
+    /// What the line under the bar says: about the browser first, then about this page.
+    fn said(&self) -> String {
+        let notice = self.notice.borrow().clone();
+        if notice.is_empty() { self.tabs.borrow().get(self.active.get()).map_or("", |t| t.fault).into() } else { notice }
+    }
+
     fn redraw(&self) {
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
     }
@@ -367,7 +378,7 @@ impl App {
     /// Says so when something could not be written.
     fn keep(&self, done: std::io::Result<()>) {
         if let Err(e) = done {
-            self.notice(&format!("Non riesco a salvare su disco: {e}"));
+            self.notice(&format!("Non riesco a salvare. Controlla che sul disco ci sia spazio e riprova. ({e})"));
         }
     }
 
@@ -379,7 +390,7 @@ impl App {
                 *self.env.borrow_mut() = Some(env);
                 self.wake(self.current());
             }
-            Err(e) => self.notice(&format!("Il motore web non parte: {}", e.message())),
+            Err(e) => self.notice(&format!("Le pagine non si possono aprire: WebView2, la parte di Windows che le mostra, non parte. Premi Ricarica; se non basta, riavvia il PC. ({})", e.code())),
         }
     }
 
@@ -388,7 +399,7 @@ impl App {
             Ok(x) => x,
             Err(e) => {
                 self.tab(id, |t| (t.opening, t.progress) = (false, 0));
-                return self.notice(&format!("La scheda non si apre: {}", e.message()));
+                return self.notice(&format!("Questa scheda non si è aperta. Premi Ricarica per riprovare. ({})", e.code()));
             }
         };
         let Some((url, front)) = self.tab(id, |t| {
@@ -404,7 +415,10 @@ impl App {
         };
         let settings = self.settings.borrow().clone();
         if engine::apply(&view, &settings).is_err() {
-            self.notice("Questa versione di WebView2 è troppo vecchia: alcune protezioni non sono attive.");
+            self.notice("WebView2, la parte di Windows che mostra le pagine, è vecchia: alcune protezioni sono spente. Si aggiorna da sola: riavvia il PC con Internet attivo.");
+        }
+        if !popup {
+            engine::ground(&ctl, self.theme.get().bar);
         }
         engine::show(&ctl, front && !self.minimised());
         self.arrange();
@@ -457,11 +471,13 @@ impl App {
 
     pub fn on_arriving(&self, id: u32, failed: bool) {
         let at = self.tab(id, |t| {
-            (t.progress, t.failed) = (2, failed);
+            (t.progress, t.failed, t.fault) = (2, failed, "");
             (t.engine.as_ref().map(|e| e.0.clone()), t.page.url.clone())
         });
         if let Some(((Some(c), url), front)) = at {
             engine::zoom(&c, self.zoom(&url));
+            // Sites count on white under them.
+            engine::ground(&c, if url.starts_with("hasty://") { self.theme.get().bar } else { COLORREF(0xffffff) });
             if front {
                 self.arrange();
             }
@@ -495,15 +511,23 @@ impl App {
     }
 
     /// False when `trip` is not the journey the tab is on any more.
-    pub fn on_loaded(&self, id: u32, trip: u64, ok: bool) -> bool {
+    pub fn on_loaded(&self, id: u32, trip: u64, ok: bool, fault: &'static str) -> bool {
         let page = self.tab(id, |t| {
             (t.trip == trip).then(|| {
                 t.progress = 0;
+                // The engine tries again by itself and gives up without a reason: the first one stays.
+                if !fault.is_empty() {
+                    t.fault = fault;
+                }
                 t.page.at = store::now();
                 t.page.clone()
             })
         });
-        let Some((Some(page), _)) = page else { return false };
+        let Some((Some(page), front)) = page else { return false };
+        if front && !fault.is_empty() {
+            self.arrange();
+        }
+        self.weigh();
         let web = page.url.starts_with("http://") || page.url.starts_with("https://");
         if ok && web && !self.args.private && self.settings.borrow().history {
             self.keep(self.store.add_visit(&page));
@@ -674,6 +698,8 @@ impl App {
     }
 
     fn go(&self, url: &str) {
+        // What was said was about something else.
+        self.notice("");
         let id = self.current();
         let view = self.view();
         self.tab(id, |t| {
@@ -766,16 +792,16 @@ impl App {
         drop(dead);
         let again = self.revived.replace(Some(Instant::now())).is_some_and(|t| t.elapsed().as_secs() < 20);
         if again {
-            return self.notice("Il motore web continua a chiudersi. Premi Ricarica per riprovare.");
+            return self.notice("Le pagine continuano a chiudersi per un errore. Premi Ricarica per riprovare; se non basta, riavvia il PC.");
         }
-        self.notice("Il motore web si è chiuso: ricarico la scheda.");
+        self.notice("Le pagine si sono chiuse per un errore. Ricarico questa; le altre tornano quando le apri.");
         self.start_engine();
     }
 
     fn start_engine(&self) {
         if let Some(base) = self.store.dir.ancestors().nth(2) {
             if let Err(e) = engine::start(&base.join("motore")) {
-                self.notice(&format!("Il motore web non riparte: {}", e.message()));
+                self.notice(&format!("Le pagine non ripartono. Chiudi Hasty e riaprilo: le schede restano. ({})", e.code()));
             }
         }
     }
@@ -784,6 +810,9 @@ impl App {
 
     pub fn run(&self, cmd: Cmd) {
         let (i, n) = (self.active.get(), self.tabs.borrow().len());
+        if matches!(cmd, Cmd::Reload | Cmd::HardReload) && !self.notice.borrow().is_empty() {
+            self.notice("");
+        }
         match cmd {
             Cmd::NewTab => self.new_tab("", i + 1),
             Cmd::CloseTab => self.close_tab(i),
@@ -830,7 +859,8 @@ impl App {
             Cmd::Help => self.own("aiuto"),
             Cmd::Downloads => match self.view() {
                 Some(v) => engine::downloads(&v),
-                None => self.notice("Apri prima una pagina: l'elenco dei download appartiene al motore web."),
+                // The list belongs to a page: without one, the folder the files are in.
+                None => unsafe { ShellExecuteW(Some(self.hwnd), None, w!("shell:Downloads"), None, None, SW_SHOWNORMAL); },
             },
             Cmd::FullScreen => self.full_screen(!self.full.get()),
             Cmd::DevTools => self.with(|v| unsafe { v.OpenDevToolsWindow() }),
@@ -1016,7 +1046,8 @@ impl App {
         self.change_bookmarks(|list| {
             list.retain(|p| p.url != page.url);
             if !there {
-                list.push(Page { at: store::now(), ..page });
+                // First, so that a new tab shows it however many there are.
+                list.insert(0, Page { at: store::now(), ..page });
             }
         });
         self.redraw();
@@ -1331,7 +1362,7 @@ impl App {
         if r.right == 0 || self.minimised() {
             return;
         }
-        let notice = !self.notice.borrow().is_empty();
+        let notice = !self.said().is_empty();
         let blank = self.controller().is_none();
         let items = if blank && self.url().is_empty() { self.start.borrow().len() } else { 0 };
         let l = Layout::new(r.right, self.scale(), self.tabs.borrow().len(), notice, items, !blank && self.zoom(&self.url()) != 100);
@@ -1406,7 +1437,7 @@ impl App {
             warn: self.bad.borrow().contains(rules::host(&t.page.url)),
             zoom: self.zoom(&t.page.url),
             starred: self.bookmarks.borrow().iter().any(|p| p.url == t.page.url),
-            editing: self.editing.get(), memory: &self.memory.borrow(), notice: &self.notice.borrow(),
+            editing: self.editing.get(), memory: &self.memory.borrow(), notice: &self.said(),
             maximised: unsafe { IsZoomed(self.hwnd) }.as_bool(), focused: unsafe { GetActiveWindow() } == self.hwnd, private: self.args.private, start: start.as_deref(),
         })
     }
@@ -1464,6 +1495,7 @@ impl App {
             Hit::Menu => self.menu(),
             Hit::Lock | Hit::Field => self.run(Cmd::Address),
             Hit::CloseNotice => {
+                self.tab(self.current(), |t| t.fault = "");
                 self.notice("");
                 // Its cross had the keyboard, and is gone.
                 if self.ring.get() != Hit::None {
@@ -1483,8 +1515,15 @@ impl App {
     fn menu(&self) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            for (i, (_, name)) in MENU.iter().enumerate() {
-                let kind = if name.is_empty() { MF_SEPARATOR } else { MF_STRING };
+            let page = self.view().is_some();
+            for (i, (cmd, name)) in MENU.iter().enumerate() {
+                let on = match cmd {
+                    Cmd::Find | Cmd::Zoom(_) | Cmd::Print | Cmd::DevTools => page,
+                    Cmd::ReopenTab => !self.closed.borrow().is_empty(),
+                    Cmd::SleepOthers => self.tabs.borrow().len() > 1,
+                    _ => true,
+                };
+                let kind = if name.is_empty() { MF_SEPARATOR } else if on { MF_STRING } else { MF_GRAYED };
                 let _ = AppendMenuW(menu, kind, MENU_ID + i, &HSTRING::from(*name));
             }
             let l = self.layout.borrow().clone();
@@ -1512,6 +1551,10 @@ impl App {
     fn tick(&self) {
         engine::behind();
         self.rest_tabs(false);
+        self.weigh();
+    }
+
+    fn weigh(&self) {
         if self.minimised() {
             return;
         }
@@ -1541,6 +1584,7 @@ impl App {
         if self.editing.replace(true) {
             return;
         }
+        self.dress_list();
         let url = self.shown();
         if !self.args.private {
             let mut have = HashSet::new();
@@ -1559,6 +1603,22 @@ impl App {
             let _ = PostMessageW(Some(self.edit), EM_SETSEL, WPARAM(0), LPARAM(-1));
         }
         self.redraw();
+    }
+
+    /// Windows' list under the bar is white whatever the theme: from here on it is drawn in ours.
+    fn dress_list(&self) {
+        unsafe {
+            let (mut list, me) = (HWND::default(), GetCurrentThreadId());
+            while let Ok(next) = FindWindowExW(None, Some(list), w!("Auto-Suggest Dropdown"), None) {
+                list = next;
+                if GetWindowThreadProcessId(list, None) == me {
+                    let _ = SetWindowSubclass(list, Some(suggested), 1, 0);
+                    if let Ok(rows) = FindWindowExW(Some(list), None, WC_LISTVIEWW, None) {
+                        SendMessageW(rows, LVM_SETBKCOLOR, None, Some(LPARAM(self.theme.get().field.0 as isize)));
+                    }
+                }
+            }
+        }
     }
 
     fn typed(&self) -> String {
@@ -1648,6 +1708,29 @@ impl IEnumString_Impl for Words_Impl {
     }
     fn Clone(&self) -> Result<IEnumString> {
         Ok(Words { all: self.all.clone(), at: Mutex::new(*self.at.lock().unwrap()) }.into())
+    }
+}
+
+/// A line of the list under the address bar.
+extern "system" fn suggested(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    unsafe {
+        if m != WM_DRAWITEM {
+            return DefSubclassProc(h, m, w, l);
+        }
+        let (d, t, scale) = (&*(l.0 as *const DRAWITEMSTRUCT), app().theme.get(), app().scale());
+        let mut text = [0u16; 300];
+        let mut item = LVITEMW { cchTextMax: text.len() as i32, pszText: PWSTR(text.as_mut_ptr()), ..Default::default() };
+        let n = SendMessageW(d.hwndItem, LVM_GETITEMTEXTW, Some(WPARAM(d.itemID as usize)), Some(LPARAM(&mut item as *mut _ as isize))).0 as usize;
+        let on = d.itemState.0 & ODS_SELECTED.0 != 0;
+        SetDCBrushColor(d.hDC, if on { t.hover } else { t.field });
+        FillRect(d.hDC, &d.rcItem, HBRUSH(GetStockObject(DC_BRUSH).0));
+        let old = SelectObject(d.hDC, app().fonts.borrow().small.into());
+        SetTextColor(d.hDC, if on { t.over } else { t.ink });
+        SetBkMode(d.hDC, TRANSPARENT);
+        let mut r = RECT { left: d.rcItem.left + px(8, scale), ..d.rcItem };
+        DrawTextW(d.hDC, &mut text[..n], &mut r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        SelectObject(d.hDC, old);
+        LRESULT(1)
     }
 }
 
@@ -1842,8 +1925,12 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     if code == EN_SETFOCUS {
                         a.start_editing();
                     } else if code == EN_CHANGE && a.editing.get() {
-                        // The field draws only the new letter, and leaves the hint under it.
-                        let _ = InvalidateRect(Some(a.edit), None, true);
+                        // The field draws only the new letter, and leaves the hint under it. Only then:
+                        // clearing it at every letter makes the text flicker.
+                        let empty = GetWindowTextLengthW(a.edit) == 0;
+                        if a.hinted.replace(empty) || empty {
+                            let _ = InvalidateRect(Some(a.edit), None, true);
+                        }
                         a.suggest();
                     } else if code == EN_KILLFOCUS && !a.away.get() && a.editing.replace(false) {
                         a.show_address();

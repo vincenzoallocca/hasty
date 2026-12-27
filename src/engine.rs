@@ -132,12 +132,14 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             Ok(())
         })), &mut t)?;
         view.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |v, args| {
-            let (mut ok, mut trip) = (false, 0);
+            let (mut ok, mut trip, mut why, mut code) = (false, 0, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN, 0);
             if let Some(a) = args {
                 ok = flag(|b| a.IsSuccess(b));
                 a.NavigationId(&mut trip)?;
+                a.WebErrorStatus(&mut why)?;
+                a.cast::<ICoreWebView2NavigationCompletedEventArgs2>()?.HttpStatusCode(&mut code)?;
             }
-            if !app().on_loaded(id, trip, ok) {
+            if !app().on_loaded(id, trip, ok, if ok || code != 0 { "" } else { fault(why) }) {
                 // Another address was entered meanwhile: this is the old one giving way.
                 return Ok(());
             }
@@ -290,6 +292,23 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
     Ok(())
 }
 
+/// The engine's own error page speaks of proxies and DNS: the same in plain words, for the
+/// faults somebody can do something about.
+fn fault(why: COREWEBVIEW2_WEB_ERROR_STATUS) -> &'static str {
+    match why {
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => "Non trovo questo sito. Controlla com'è scritto l'indirizzo; se non si aprono nemmeno gli altri siti, manca Internet.",
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => "Manca Internet. Controlla il Wi-Fi o il cavo, poi premi Ricarica.",
+        // A connection refused has no name of its own.
+        COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE | COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT | COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => {
+            "Questa pagina adesso non si apre. Premi Ricarica tra qualche minuto; se non si aprono nemmeno gli altri siti, controlla Internet."
+        }
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID => {
+            "Il sito non riesce a dimostrare chi è: non scriverci password o dati, torna indietro. Controlla anche data e ora del PC."
+        }
+        _ => "",
+    }
+}
+
 pub type Load = ICoreWebView2DownloadOperation;
 
 pub fn running(load: &Load) -> bool {
@@ -304,6 +323,13 @@ pub fn zoom(ctl: &Controller, percent: i32) {
         if ctl.ZoomFactor(&mut now).is_ok() && (now - new).abs() > 0.001 {
             let _ = ctl.SetZoomFactor(new);
         }
+    }
+}
+
+/// The colour under the page, seen until it draws: white flashed at every new tab in a dark window.
+pub fn ground(ctl: &Controller, c: COLORREF) {
+    if let Ok(ctl) = ctl.cast::<ICoreWebView2Controller2>() {
+        let _ = unsafe { ctl.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: c.0 as u8, G: (c.0 >> 8) as u8, B: (c.0 >> 16) as u8 }) };
     }
 }
 
@@ -445,4 +471,17 @@ pub fn processes(env: &Env) -> Vec<(u32, &'static str)> {
         }
     };
     list().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fault_says_what_to_do_and_a_stop_is_not_one() {
+        for why in [COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED, COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN, COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED] {
+            assert!(fault(why).to_lowercase().contains("controlla"), "{}", why.0);
+        }
+        assert!([COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED].iter().all(|w| fault(*w).is_empty()));
+    }
 }

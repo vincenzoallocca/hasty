@@ -19,7 +19,9 @@ A test (`paint::tests::colours`) keeps text at 7:1, quiet text at 4.5:1 and red 
 - **Larger text** (Windows' setting) enlarges the whole window with it, so nothing is cut.
 - **A private window is oxblood in both themes**, so it is never taken for a normal one.
 - **Type:** Segoe UI 14 for everything, 12 for quiet facts, 26 semibold for a page's one heading.
-- **Icons:** Segoe Fluent Icons, the ones Windows itself uses. Nothing else.
+- **Icons:** Segoe Fluent Icons, the ones Windows itself uses. Nothing else. They are smoothed in grey: ClearType's coloured edges made a cross look red.
+- **The program's icon** is the ink mark on a square of paper, so that it is seen on a dark taskbar too.
+- **The line under the bar** says what happened and what to do, on two smaller lines when one is not enough. Under a page that did not come it puts the engine's reason in plain words, and leaves with that page.
 - **Corners** are square. Lines are 1 px. No shadows, blur, gradients or animation: progress moves in the steps the engine really reports.
 - **The memory figure** in the bar is the product's signature: it is always there, always true, and opens the page that explains it.
 - **The start page is drawn by the window itself**, so a new tab starts no web process.

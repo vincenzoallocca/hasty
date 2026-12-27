@@ -96,7 +96,7 @@ impl Layout {
             l.chrome += p(36);
         }
         // The start page: one column, or two side by side when there is room.
-        let w = (width - 2 * p(48)).clamp(p(160), p(560));
+        let w = (width - l.field.x - p(16)).clamp(p(160), p(560));
         l.items = (0..items as i32).map(|i| Rect { x: l.field.x, y: l.chrome + p(84) + i * p(34), w, h: p(34) }).collect();
         l
     }
@@ -201,12 +201,15 @@ pub struct Fonts { pub text: HFONT, pub bold: HFONT, pub small: HFONT, pub title
 
 impl Fonts {
     pub fn new(scale: i32) -> Self {
-        let make = |face: PCWSTR, size: i32, weight: i32| unsafe {
-            CreateFontW(-px(size, scale), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face)
+        let draw = |face: PCWSTR, size: i32, weight: i32, how: FONT_QUALITY| unsafe {
+            CreateFontW(-px(size, scale), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, how, 0, face)
         };
+        let make = |face, size, weight| draw(face, size, weight, CLEARTYPE_QUALITY);
+        // ClearType's coloured edges make a thin cross look red, and red means something here.
+        let sign = |face, size| draw(face, size, 400, ANTIALIASED_QUALITY);
         // Windows 10 has the same drawings under the older name.
         let icons = if std::path::Path::new("C:\\Windows\\Fonts\\SegoeIcons.ttf").exists() { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
-        Fonts { text: make(w!("Segoe UI"), 14, 400), bold: make(w!("Segoe UI"), 14, 600), small: make(w!("Segoe UI"), 12, 400), title: make(w!("Segoe UI"), 26, 600), icon: make(icons, 14, 400), tiny: make(icons, 10, 400) }
+        Fonts { text: make(w!("Segoe UI"), 14, 400), bold: make(w!("Segoe UI"), 14, 600), small: make(w!("Segoe UI"), 12, 400), title: make(w!("Segoe UI"), 26, 600), icon: sign(icons, 14), tiny: sign(icons, 10) }
     }
 }
 
@@ -299,8 +302,8 @@ impl Look<'_> {
     pub fn lock(&self) -> (&'static str, bool, &'static str) {
         let local = matches!(rules::host(self.url), "localhost" | "127.0.0.1" | "::1");
         if self.editing || self.url.is_empty() { ("\u{e721}", false, "") }
-        else if self.pending { ("\u{e774}", false, "Pagina non ancora arrivata") }
-        else if self.warn { ("\u{e7ba}", true, "Attenzione: il certificato del sito non è valido") }
+        else if self.warn { ("\u{e7ba}", true, "Attenzione: il sito non riesce a dimostrare chi è") }
+        else if self.pending { ("\u{e774}", false, "Pagina non caricata") }
         else if self.url.starts_with("https://") { ("\u{e72e}", false, "Connessione protetta") }
         else if self.url.starts_with("http://") && !local { ("\u{e7ba}", true, "Attenzione: connessione non protetta") }
         else { ("\u{e7c3}", false, "Pagina di questo computer") }
@@ -331,6 +334,18 @@ impl Pen<'_> {
             SelectObject(self.dc, font.into());
             SetTextColor(self.dc, c);
             DrawTextW(self.dc, &mut s, &mut r.win(), how | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
+    }
+    /// On more lines when one is not enough, from the top; gives the height it takes.
+    fn lines(&self, s: &str, r: Rect, font: HFONT, c: COLORREF, how: DRAW_TEXT_FORMAT) -> i32 {
+        let mut s: Vec<u16> = s.encode_utf16().take(300).collect();
+        if s.is_empty() || r.w <= 0 {
+            return 0;
+        }
+        unsafe {
+            SelectObject(self.dc, font.into());
+            SetTextColor(self.dc, c);
+            DrawTextW(self.dc, &mut s, &mut r.win(), how | DT_WORDBREAK | DT_NOPREFIX)
         }
     }
     fn glyph(&self, s: &str, r: Rect, c: COLORREF) {
@@ -460,7 +475,14 @@ pub fn draw(dc: HDC, height: i32, look: &Look) {
 
     if !look.notice.is_empty() {
         pen.fill(l.notice, t.ink);
-        pen.text(look.notice, Rect { x: p(16), w: l.notice.w - p(64), ..l.notice }, f.text, t.bar, DT_LEFT);
+        let r = Rect { x: p(16), w: l.notice.w - p(64), ..l.notice };
+        if pen.lines(look.notice, r, f.text, t.bar, DT_CALCRECT) <= p(24) {
+            pen.text(look.notice, r, f.text, t.bar, DT_LEFT);
+        } else {
+            // Too long for one line: smaller, on two.
+            let h = pen.lines(look.notice, r, f.small, t.bar, DT_CALCRECT).min(r.h);
+            pen.lines(look.notice, Rect { y: r.y + (r.h - h) / 2, h, ..r }, f.small, t.bar, DT_END_ELLIPSIS);
+        }
         let x = Rect { x: l.width - p(42), w: p(36), ..l.notice };
         pen.text("\u{e711}", x, f.tiny, t.bar, DT_CENTER);
     }
@@ -487,7 +509,7 @@ fn start(pen: &Pen, height: i32) {
     let (title, why) = look.greeting();
     pen.text(title, Rect { x, y: l.chrome + p(32), w: l.width - x, h: p(40) }, f.title, t.ink, DT_LEFT);
     if lines.is_empty() {
-        pen.text(why, Rect { x, y: l.chrome + p(76), w: l.width - x - p(16), h: p(28) }, f.text, t.soft, DT_LEFT);
+        pen.lines(why, Rect { x, y: l.chrome + p(80), w: (l.width - x - p(16)).min(p(560)), h: p(80) }, f.text, t.soft, DT_LEFT);
     }
     for (i, (r, (name, host))) in l.items.iter().zip(lines).enumerate() {
         let hot = lit(Hit::Item(i));
@@ -619,6 +641,7 @@ pub mod tests {
                     let plus = l.parts.iter().find(|p| p.0 == Hit::Plus).unwrap().1;
                     assert!(plus.x + plus.w + px(40, scale) <= min, "room to drag the window");
                     assert!(l.edit.w > px(40, scale) && l.field.x + l.field.w < w, "{width} {n}");
+                    assert!(l.items.iter().all(|r| r.x + r.w < w), "the start page's list is cut at {width}");
                     for (h, r) in &l.parts {
                         assert!(r.x >= 0 && r.x + r.w <= w, "{h:?}");
                         assert_eq!(l.hit(r.x + r.w / 2, r.y + r.h / 2, 0), *h, "{h:?} is under something");
