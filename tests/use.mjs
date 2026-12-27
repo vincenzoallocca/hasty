@@ -295,6 +295,8 @@ const parts = {
     };
     site.on('request', (q, a) => { const n = q.url.slice(1).split('?')[0]; if (!page[n]) return say(q, a); a.setHeader('content-type', 'text/html'); a.end(`<!DOCTYPE html><title>${n}</title>${page[n]}`); });
     const at = n => `${base}/${n}`, file = () => existsSync(b.file('password.dat')) ? readFileSync(b.file('password.dat')) : Buffer.alloc(0);
+    // The page of last time puts its own address in a field nobody has clicked: nothing is typed before it has.
+    const again = async () => { await b.start(); await until(async () => (await b.targets()).some(t => /^h/.test(t.url))); await wait(700); };
     const go = async (n, where = base) => { await b.type(`${where}/${n}`); const p = await b.talk(await b.page(`${where}/${n}`)); await wait(700); return p; };
     const write = async (p, css, words) => { await p.click(css); await wait(100); await p.run(`document.querySelector('${css}').select()`); await p.send('Input.insertText', { text: words }); };
     const enter = async (p, u, w) => { if (u) await write(p, '#u', u); if (w) await write(p, '#p', w); await p.click('#go'); await wait(200); };
@@ -333,9 +335,9 @@ const parts = {
     await p.run(`{const q=document.querySelector('input[type=search]');q.value='';q.dispatchEvent(new Event('input'))}`); check('…in the list too', (await list()).includes('bruna'), await list());
     await p.run(`[...document.querySelectorAll('li')].find(l=>l.textContent.includes('carla')).querySelector('button').click()`); await wait(500); await click('#pw-out'); await wait(300); const still = await list(); await click('#pw-out'); await wait(600); check('it is deleted only when confirmed', still.includes('carla') && !(await list()).includes('carla'), [still, await list()]);
     await click('[data-a=pw-ask]'); await wait(700); check('a site left out can come back', !(await p.run(`document.querySelector('[data-a=pw-ask]')`)));
-    p.close(); await b.stop(); await b.start(); p = await go('entra'); check('all of it is there after a restart', String(await has(p)) === 'bruna,cambiata', await has(p)); p.close(); await b.stop();
+    p.close(); await b.stop(); await again(); p = await go('entra'); check('all of it is there after a restart', String(await has(p)) === 'bruna,cambiata', await has(p)); p.close(); await b.stop();
     await b.start(['--private']); p = await go('entra'); check('a private window fills…', String(await has(p)) === 'bruna,cambiata', await has(p)); await enter(p, 'zeta@prova.it', 'z-z-z'); p.close(); check('…but saves nothing', await none()); await b.stop();
-    writeFileSync(b.file('password.dat'), 'rovinato'); await b.start(); await b.type('hasty://password/'); p = await b.talk(await b.page('hasty://password/')); await wait(600);
+    writeFileSync(b.file('password.dat'), 'rovinato'); await again(); await b.type('hasty://password/'); p = await b.talk(await b.page('hasty://password/')); await wait(600);
     check('a ruined file is said, and left alone', (await p.run('document.body.innerText')).includes('non si aprono') && file().toString() === 'rovinato'); p.close(); await b.stop();
     check('no password in any file of the profile', !readdirSync(join(b.data, 'profili/Principale')).some(f => /segreta|di-bruno|cambiata|di-carla/.test(readFileSync(b.file(f), 'latin1'))));
     site.removeAllListeners('request'); site.on('request', say);
