@@ -59,6 +59,9 @@ struct Tab {
     icon: Option<Icon>,
     engine: Option<(Controller, View)>,
     opening: bool,
+    /// An empty tab's page area, made while its start page shows: starting the engine takes longer than a search.
+    spare: Option<(Controller, View)>,
+    warming: bool,
     asleep: bool,
     typed: bool,
     audio: bool,
@@ -466,6 +469,14 @@ impl App {
     }
 
     pub fn tab_ready(&self, id: u32, made: Result<(Controller, View)>, popup: bool) {
+        if let Some((true, _)) = self.tab(id, |t| std::mem::take(&mut t.warming) && !t.opening) {
+            // Nobody asked for it yet, so a failure says nothing: the address entered will try again.
+            // Not hidden: it has no size, so it covers nothing, and hidden it would draw its first page later.
+            if let Ok(e) = made {
+                self.tab(id, |t| t.spare = Some(e));
+            }
+            return;
+        }
         let (ctl, view) = match made {
             Ok(x) => x,
             Err(e) => {
@@ -478,17 +489,21 @@ impl App {
         if self.tries.replace(0) > 0 {
             self.notice("");
         }
-        let Some((url, front)) = self.tab(id, |t| {
+        let Some(((url, old), front)) = self.tab(id, |t| {
             t.opening = false;
             engine::mute(&view, t.muted);
-            t.engine = Some((ctl.clone(), view.clone()));
+            let old = t.engine.replace((ctl.clone(), view.clone()));
             // Typed while the tab was being made; a page's own window is already on its way.
-            t.pending.clone().or((!popup).then(|| t.page.url.clone()))
+            (t.pending.clone().or((!popup).then(|| t.page.url.clone())), old)
         }) else {
             // Closed while it was being made.
             let _ = unsafe { ctl.Close() };
             return;
         };
+        // Two starts crossed: the first page area would stay, unseen.
+        if let Some((c, _)) = old {
+            let _ = unsafe { c.Close() };
+        }
         let settings = self.settings.borrow().clone();
         if engine::apply(&view, &settings).is_err() {
             self.notice("WebView2, la parte di Windows che mostra le pagine, è vecchia: alcune protezioni sono spente. Si aggiorna da sola: riavvia il PC con Internet attivo.");
@@ -675,14 +690,24 @@ impl App {
     /// Gives tab `id` its page area, when it has an address and no page yet.
     fn wake(&self, id: u32) {
         let Some(env) = self.env() else { return };
-        let needed = self.tab(id, |t| {
-            let needed = t.engine.is_none() && !t.opening && !t.page.url.is_empty();
-            if needed {
-                (t.opening, t.fresh, t.progress) = (true, true, 1);
+        let Some(((spare, make), _)) = self.tab(id, |t| {
+            if t.engine.is_some() || t.opening {
+                return (None, false);
             }
-            needed
-        });
-        if let Some((true, _)) = needed {
+            t.fresh = true;
+            if t.page.url.is_empty() {
+                let make = !t.warming && t.spare.is_none();
+                t.warming |= make;
+                return (None, make);
+            }
+            (t.opening, t.progress) = (true, 1);
+            let spare = t.spare.take();
+            let make = spare.is_none() && !t.warming;
+            (spare, make)
+        }) else { return };
+        if let Some(e) = spare {
+            self.tab_ready(id, Ok(e), false);
+        } else if make {
             if let Err(e) = engine::open(&env, self.hwnd, id, &self.args.profile, self.args.private, None) {
                 self.tab_ready(id, Err(e), false);
             }
@@ -855,7 +880,7 @@ impl App {
         if let Some(owner) = self.first.take() {
             let _ = unsafe { CloseHandle(owner) };
         }
-        let open: Vec<Controller> = self.tabs.borrow_mut().iter_mut().filter_map(|t| t.engine.take()).map(|e| e.0).collect();
+        let open: Vec<Controller> = self.tabs.borrow_mut().iter_mut().flat_map(|t| t.engine.take().into_iter().chain(t.spare.take())).map(|e| e.0).collect();
         for c in open {
             let _ = unsafe { c.Close() };
         }
@@ -881,7 +906,7 @@ impl App {
             return;
         }
         let gone = self.tabs.borrow_mut().remove(i);
-        if let Some((c, _)) = &gone.engine {
+        for (c, _) in gone.engine.iter().chain(&gone.spare) {
             let _ = unsafe { c.Close() };
         }
         if !gone.page.url.is_empty() {
@@ -1002,9 +1027,9 @@ impl App {
         if self.env.borrow_mut().take().is_none() {
             return;
         }
-        let dead: Vec<_> = self.tabs.borrow_mut().iter_mut().filter_map(|t| {
-            (t.opening, t.asleep, t.audio, t.progress, t.pending) = (false, false, false, 0, None);
-            t.engine.take()
+        let dead: Vec<_> = self.tabs.borrow_mut().iter_mut().flat_map(|t| {
+            (t.warming, t.opening, t.asleep, t.audio, t.progress, t.pending) = (false, false, false, false, 0, None);
+            t.engine.take().into_iter().chain(t.spare.take())
         }).collect();
         drop(dead);
         if !rules::again(&mut self.falls.borrow_mut(), store::now()) {
@@ -1016,6 +1041,10 @@ impl App {
 
     /// The page's own process fell. The one on screen loads again; the others when they are opened.
     fn page_gone(&self, id: u32) {
+        if let Some((Some((c, _)), _)) = self.tab(id, |t| t.spare.take()) {
+            let _ = unsafe { c.Close() };
+            return;
+        }
         let Some(((gone, again), front)) = self.tab(id, |t| {
             t.audio = false;
             let gone = if t.hidden.is_some() { t.engine.take() } else { None };

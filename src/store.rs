@@ -46,8 +46,8 @@ impl Default for Settings {
 }
 
 pub const SEARCH: [(&str, &str); 4] = [
-    ("DuckDuckGo", "https://duckduckgo.com/?q={q}"),
     ("Google", "https://www.google.com/search?q={q}"),
+    ("DuckDuckGo", "https://duckduckgo.com/?q={q}"),
     ("Bing", "https://www.bing.com/search?q={q}"),
     ("Ecosia", "https://www.ecosia.org/search?q={q}"),
 ];

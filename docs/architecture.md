@@ -40,7 +40,7 @@ The cost of the choice: it is Chromium underneath, and its memory is the engine'
 
 ## Memory
 
-1. A new tab and the start page have no web process: the window draws them.
+1. The window draws the start page itself. Behind it the tab's page area is made at once and kept aside (`Tab::spare`), because starting the engine takes longer than a search does; the first address entered takes it. It costs an empty window about 140 MB.
 2. A restored session loads only the open tab.
 3. A hidden tab stops drawing and is told to use less memory, at once.
 4. After 5 minutes (1 when memory is nearly full) it is suspended: it stops working, but keeps most of its memory.
@@ -52,7 +52,7 @@ The cost of the choice: it is Chromium underneath, and its memory is the engine'
 
 `pages.rs` writes them whole each time they open: one style sheet, one script, no state in the page. A page asks with `postMessage`; `App::on_message` does it and, for a setting, answers with the words to show once it is on disk. What is taken out of a list goes at once and can be put back once: the window keeps the last one and its place.
 
-The welcome (`hasty://benvenuto/`) is a page and not part of the start page, which the window draws without a web process. It takes the first tab of a profile that has no bookmarks and no history, until it is dismissed.
+The welcome (`hasty://benvenuto/`) is a page and not part of the start page, which the window draws. It takes the first tab of a profile that has no bookmarks and no history, until it is dismissed.
 
 The help page lists every shortcut with the command it runs. A test presses each one through `rules::shortcut`, and fails when a shortcut or a menu line is missing from the page.
 

@@ -2,7 +2,7 @@
 // It uses its own data folder and two local ports, and never takes the keyboard or mouse.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -83,7 +83,7 @@ try {
   await p.run(`chrome.webview.postMessage(JSON.stringify({a:'clear-history'}));chrome.webview.postMessage(JSON.stringify({a:'set',k:'restore',v:'false'}))`); await wait(400);
   check('a site cannot give the browser orders', visits() === 1 && !existsSync(join(data, 'profili/Principale/impostazioni.json')), visits());
   await p.run(`for(const m of [{a:'import-from',v:'Chrome'},{a:'set',k:'allow',v:'127.0.0.1'},{a:'welcome-done'},{a:'undo'},{a:'downloads'}])chrome.webview.postMessage(JSON.stringify(m))`); await wait(400);
-  check('…nor bring in bookmarks or lift the blocks', !existsSync(join(data, 'profili/Principale/preferiti.json')) && !existsSync(join(data, 'profili/Principale/impostazioni.json')) && (await targets()).length === 1);
+  check('…nor bring in bookmarks or lift the blocks', !existsSync(join(data, 'profili/Principale/preferiti.json')) && !existsSync(join(data, 'profili/Principale/impostazioni.json')) && (await targets()).length === 1, [readdirSync(join(data, 'profili/Principale')), (await targets()).map(t => t.url)]);
   const at = await p.run(`(()=>{const r=document.querySelector('#w').getBoundingClientRect();return [r.x+20,r.y+20]})()`);
   for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 });
   const two = await page(`${base}/two`); check('a clicked link opens a new tab', two);

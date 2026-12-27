@@ -50,11 +50,13 @@ Misurata il 26 dicembre 2026 su un PC con Windows 11 e 8 GB: memoria privata di 
 
 | | Hasty | Chrome |
 |---|---|---|
-| Finestra vuota | 3 MB | 358 MB |
+| Finestra vuota | 143 MB | 358 MB |
 | 4 pagine aperte | 390 MB | 406 MB |
 | Riaperto con le stesse 4 schede | 202 MB | non misurato |
 
-Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderne tre su quattro le ferma, ma da solo ha liberato appena 4 MB. L'EXE pesa 967 KB.
+Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderne tre su quattro le ferma, ma da solo ha liberato appena 4 MB. L'EXE pesa circa 1 MB.
+
+La finestra vuota è stata rimisurata il 27 dicembre: pesava 3 MB, ma la prima pagina doveva aspettare l'avvio del motore. Ora il motore si prepara mentre scrivi: da Invio alla prima immagine, con una pagina su questo PC, passano circa 0,14 secondi invece di 0,47.
 
 ## Limiti
 
@@ -75,6 +77,7 @@ Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guad
 cargo test
 node tests\e2e.mjs target\release\hasty.exe     # il browser vero, senza usare mouse e tastiera
 node tests\use.mjs target\release\hasty.exe     # l'uso di ogni giorno e i casi limite: due o tre minuti
+node tests\faults.mjs target\release\hasty.exe  # il motore che cade o si ferma: un minuto
 node tests\sites.mjs target\release\hasty.exe   # una dozzina di siti veri: serve la rete
 powershell -File tests\a11y.ps1 -Exe target\release\hasty.exe   # nomi, tastiera e lettore di schermo
 powershell -File tests\memory.ps1 -Kind hasty -Exe target\release\hasty.exe
