@@ -84,7 +84,7 @@ const local={'pw-new':()=>open('','','',''),'pw-close':()=>card.close(),'pw-show
 const calm=b=>{if(b.dataset.was){b.textContent=b.dataset.was;delete b.dataset.was}};
 const search=()=>{const words=flat(q.value).split(/\\s+/).filter(Boolean);let n=0,day;
  for(const li of rows()){if(li.className){day=li;day.hidden=true;continue}
-  const a=li.querySelector('a,b');li.words??=flat(a.textContent+' '+(a.href??''));li.hidden=!words.every(w=>li.words.includes(w));
+  const a=li.querySelector('a,b');li.words??=flat(a.textContent+' '+(a.href??li.dataset.key??''));li.hidden=!words.every(w=>li.words.includes(w));
   if(!li.hidden){n++;if(day)day.hidden=false}}
  found.textContent=words.length?n?n===1?'1 risultato':n+' risultati':found.dataset.none:n?'':'Qui non c\u{2019}è più niente.'};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const d=b.dataset;

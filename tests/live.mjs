@@ -29,7 +29,7 @@ export class Browser {
 
   /// Starts it and waits for its window. `flags` go to the engine, `data` is another data folder.
   async start(args = [], { flags = '', data = this.data } = {}) {
-    this.app = spawn(this.exe, [`--data=${data}`, ...args], { env: { ...process.env, LOCALAPPDATA: join(this.root, 'altri'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${this.port} ${flags}` } });
+    this.app = spawn(this.exe, [`--data=${data}`, ...args], { env: { ...process.env, LOCALAPPDATA: join(this.root, 'altri'), APPDATA: join(this.root, 'altri'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${this.port} ${flags}` } });
     this.h = Number(await until(async () => { const h = await this.top('Hasty'); return h !== '0' && h; }));
   }
   top(cls) { return this.ps(`[string][H]::Top(${this.app.pid},'${cls}')`); }
@@ -89,6 +89,18 @@ export class Browser {
   async box(answer) {
     const w = await until(async () => { const w = await this.top('#32770'); return w !== '0' && w; }, 8000); if (!w) return '';
     const text = await this.ps(`[H]::Text([H]::GetDlgItem([IntPtr]${w},0xFFFF))`); if (answer) await this.post(0x111, answer, 0, w); return text;
+  }
+  /// The words of a question with buttons of its own; `press` is the place of one, -1 closes it.
+  async asks(press, ms = 8000) {
+    const w = await until(async () => { const w = await this.top('#32770'); return w !== '0' && w; }, ms); if (!w) return '';
+    await wait(200); const text = await this.ps(`$AE::FromHandle([IntPtr]${w}).FindAll('Descendants',$All) | % { $_.Current.Name }`);
+    if (press !== undefined) await this.post(0x466, press < 0 ? 2 : 100 + press, 0, w); await until(async () => await this.top('#32770') === '0', 4000); return text;
+  }
+  /// Chooses a file in the window that asks for one.
+  async file_for(path) {
+    const w = await until(async () => { const w = await this.top('#32770'); return w !== '0' && w; }, 8000); await wait(700);
+    await this.ps(`$e=[IntPtr]${w}; foreach($c in 'ComboBoxEx32','ComboBox','Edit'){$e=[H]::FindWindowEx($e,[IntPtr]::Zero,$c,$null)}; [void][H]::SendMessage($e,0xC,[IntPtr]::Zero,'${path}')`);
+    await this.post(0x111, 1, 0, w); await until(async () => await this.top('#32770') !== w, 5000);
   }
   async end() {
     if (this.app?.exitCode === null) this.app.kill();

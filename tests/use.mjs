@@ -1,9 +1,10 @@
 // Everyday use on the real EXE: node tests/use.mjs <hasty.exe> [part…]
-// Parts: tabs leave zoom links media access print download rest keeps returns lists limits. All of them take a few minutes, with a local
+// Parts: tabs leave zoom links media access print download rest keeps returns passwords imports lists limits. All of them take a few minutes, with a local
 // site, one debug port and data folders of its own; no network, and the real keyboard and mouse stay free.
 import { createServer } from 'node:http';
 import { createServer as secure } from 'node:https';
-import { createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -284,6 +285,92 @@ const parts = {
     await b.stop(); site.removeAllListeners('request'); site.on('request', say);
   },
 
+  async passwords() {
+    b.fresh('chiavi');
+    const say = site.listeners('request')[0], form = (extra = '') => `<form action="/dentro"><input name=email type=email id=u><input type=password id=p>${extra}<button id=go>Entra</button></form>`; site.removeAllListeners('request');
+    const page = {
+      entra: form(), dentro: 'benvenuto', sbagliata: form().replace('/dentro', '/sbagliata'), iscriviti: '<form action="/dentro"><input id=u type=text autocomplete=username><input type=password id=p autocomplete=new-password><input type=password id=p2 autocomplete=new-password><button id=go>Crea</button></form>',
+      nome: '<form action="/chiave2"><input id=u name=identifier><button id=go>Avanti</button></form>', chiave2: '<form action="/dentro"><input type=password id=p><button id=go>Entra</button></form>',
+      app: '<div id=box><input id=u type=text><input type=password id=p><button id=go type=button onclick="setTimeout(()=>box.remove(),200)">Entra</button></div>', cornice: `<iframe src="${other}/entra" width=600 height=200></iframe>`, notizie: '<input type=email name=email id=u placeholder="iscriviti">',
+    };
+    site.on('request', (q, a) => { const n = q.url.slice(1).split('?')[0]; if (!page[n]) return say(q, a); a.setHeader('content-type', 'text/html'); a.end(`<!DOCTYPE html><title>${n}</title>${page[n]}`); });
+    const at = n => `${base}/${n}`, file = () => existsSync(b.file('password.dat')) ? readFileSync(b.file('password.dat')) : Buffer.alloc(0);
+    const go = async (n, where = base) => { await b.type(`${where}/${n}`); const p = await b.talk(await b.page(`${where}/${n}`)); await wait(700); return p; };
+    const write = async (p, css, words) => { await p.click(css); await wait(100); await p.run(`document.querySelector('${css}').select()`); await p.send('Input.insertText', { text: words }); };
+    const enter = async (p, u, w) => { if (u) await write(p, '#u', u); if (w) await write(p, '#p', w); await p.click('#go'); await wait(200); };
+    const has = p => p.run(`[document.querySelector('#u')?.value??null,document.querySelector('#p')?.value??null]`), none = async () => await b.asks(-1, 2500) === '';
+    await b.start(); await wait(2500);
+
+    let p = await go('entra'); check('an empty login stays empty', String(await has(p)) === ',', await has(p));
+    await enter(p, 'anna@prova.it', 'prima-segreta'); p.close(); let said = await b.asks(0);
+    check('a login that went through is offered for saving', said.includes('Salvare la password di http://127.0.0.1') && said.includes('anna@prova.it') && !said.includes('segreta'), said);
+    check('…and is closed on disk', await until(() => file().length > 50) && !file().includes('prima-segreta') && !file().includes('anna@prova.it'), file().length);
+    p = await go('entra'); check('…then written by itself', String(await has(p)) === 'anna@prova.it,prima-segreta', await has(p));
+    await p.click('#go'); p.close(); check('the same password is not offered again', await none());
+    p = await go('sbagliata'); await enter(p, 'bruno@prova.it', 'errata'); p.close(); check('a refused one is not offered', await none());
+    p = await go('entra'); await enter(p, 'anna@prova.it', 'seconda-segreta'); p.close(); said = await b.asks(0); check('a changed one is offered as such', said.includes('Aggiornare'), said); await wait(500);
+    p = await go('entra'); check('…and takes the place of the old', String(await has(p)) === 'anna@prova.it,seconda-segreta', await has(p)); p.close();
+    p = await go('app'); await wait(300); await enter(p, 'bruno', 'di-bruno'); p.close(); said = await b.asks(0); check('a page that never reloads is seen too', said.includes('bruno'), said); await wait(500);
+    p = await go('entra'); check('of two, the last used goes in', String(await has(p)) === 'bruno,di-bruno', await has(p));
+    await p.click('#u'); let names = await b.menu(); check('a click lets one choose', names.map(n => n.trim()).join() === 'bruno,anna@prova.it', names); await b.pick(1); await wait(500);
+    check('…and the other goes in', String(await has(p)) === 'anna@prova.it,seconda-segreta', await has(p)); p.close();
+    p = await go('iscriviti'); check('a new account is not filled', !(await has(p))[1], await has(p)); p.close();
+    p = await go('notizie'); check('nor a newsletter', (await has(p))[0] === '', await has(p)); p.close();
+    p = await go('nome'); await enter(p, 'carla'); p.close(); p = await b.talk(await b.page(at('chiave2'))); await wait(700); await write(p, '#p', 'di-carla'); await p.click('#go'); p.close(); said = await b.asks(0);
+    check('a login in two pages keeps its name', said.includes('carla'), said); await wait(400);
+    p = await go('entra', other); check('another site gets nothing', String(await has(p)) === ',', await has(p)); await enter(p, 'dario@prova.it', 'x-dario'); p.close(); said = await b.asks(2); check('a site can be left out for good', said.includes('Mai per questo sito'), said); await wait(400);
+    p = await go('entra', other); await enter(p, 'dario@prova.it', 'x-dario'); p.close(); check('…and it is', await none());
+    await go('dentro').then(p => p.close()); p = await b.talk(await b.page(at('dentro'))); await p.run(`window.got=[];chrome.webview.addEventListener('message',e=>got.push(e.data));for(const m of ['hasty:chiede {"u":""}','hasty:sceglie','{"a":"pw-open","v":"${base}\\nbruno"}','{"a":"pw-delete","v":"${base}\\nbruno"}'])chrome.webview.postMessage(m)`); await wait(900);
+    if ((await b.top('#32768')) !== '0') await b.pick(); check('a page cannot ask for the list or change it', String(await p.run('got.length')) === '0', await p.run('got')); p.close();
+
+    await b.type('hasty://password/'); p = await b.talk(await b.page('hasty://password/')); await wait(600); const click = css => p.run(`document.querySelector('${css}').click()`), list = () => p.run(`[...document.querySelectorAll('li')].filter(l=>!l.hidden).map(l=>l.querySelector('span').textContent).join()`);
+    check('the list has them all and no password', await list() === 'anna@prova.it,bruno,carla' && !(await p.run('document.documentElement.outerHTML')).includes('segreta'), await list());
+    await p.run(`{const q=document.querySelector('input[type=search]');q.value='bru';q.dispatchEvent(new Event('input'))}`); check('it can be searched', await list() === 'bruno', await list());
+    await click('li:not([hidden]) button'); await wait(500); check('one opens, covered', await p.run(`[document.querySelector('dialog').open,document.querySelector('#pw-pass').type,document.querySelector('#pw-pass').value].join()`) === 'true,password,di-bruno');
+    await click('#pw-show'); check('…and shows', await p.run(`document.querySelector('#pw-pass').type`) === 'text');
+    await p.run(`document.querySelector('#pw-user').value='anna@prova.it'`); await click('dialog .main'); await wait(500); check('two with one name are refused', (await p.run(`document.querySelector('#pw-wrong').textContent`)).includes('già'), await p.run(`document.querySelector('#pw-wrong').textContent`));
+    await p.run(`document.querySelector('#pw-user').value='bruna';document.querySelector('#pw-pass').value='cambiata'`); await click('dialog .main'); await wait(600); check('it can be changed', !(await p.run(`document.querySelector('dialog').open`)) && await p.run(`document.querySelector('#pw-pass').value`) === '', await list());
+    await p.run(`{const q=document.querySelector('input[type=search]');q.value='';q.dispatchEvent(new Event('input'))}`); check('…in the list too', (await list()).includes('bruna'), await list());
+    await p.run(`[...document.querySelectorAll('li')].find(l=>l.textContent.includes('carla')).querySelector('button').click()`); await wait(500); await click('#pw-out'); await wait(300); const still = await list(); await click('#pw-out'); await wait(600); check('it is deleted only when confirmed', still.includes('carla') && !(await list()).includes('carla'), [still, await list()]);
+    await click('[data-a=pw-ask]'); await wait(700); check('a site left out can come back', !(await p.run(`document.querySelector('[data-a=pw-ask]')`)));
+    p.close(); await b.stop(); await b.start(); p = await go('entra'); check('all of it is there after a restart', String(await has(p)) === 'bruna,cambiata', await has(p)); p.close(); await b.stop();
+    await b.start(['--private']); p = await go('entra'); check('a private window fills…', String(await has(p)) === 'bruna,cambiata', await has(p)); await enter(p, 'zeta@prova.it', 'z-z-z'); p.close(); check('…but saves nothing', await none()); await b.stop();
+    writeFileSync(b.file('password.dat'), 'rovinato'); await b.start(); await b.type('hasty://password/'); p = await b.talk(await b.page('hasty://password/')); await wait(600);
+    check('a ruined file is said, and left alone', (await p.run('document.body.innerText')).includes('non si aprono') && file().toString() === 'rovinato'); p.close(); await b.stop();
+    check('no password in any file of the profile', !readdirSync(join(b.data, 'profili/Principale')).some(f => /segreta|di-bruno|cambiata|di-carla/.test(readFileSync(b.file(f), 'latin1'))));
+    site.removeAllListeners('request'); site.on('request', say);
+  },
+
+  async imports() {
+    b.fresh('porta'); const others = join(b.root, 'altri');
+    // A Chromium profile as those browsers write it: the key closed by Windows, each password by the key.
+    const chromium = (path, logins, sealed = []) => { const key = randomBytes(32), dir = join(others, path, 'Default'); mkdirSync(dir, { recursive: true });
+      const shut = execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Security;[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Convert]::FromBase64String('${key.toString('base64')}'),$null,'CurrentUser'))`]).toString().trim();
+      writeFileSync(join(others, path, 'Local State'), JSON.stringify({ os_crypt: { encrypted_key: Buffer.concat([Buffer.from('DPAPI'), Buffer.from(shut, 'base64')]).toString('base64') } }));
+      const db = new DatabaseSync(join(dir, 'Login Data')); db.exec('CREATE TABLE logins(origin_url TEXT,username_value TEXT,password_value BLOB,date_created INTEGER,date_last_used INTEGER,blacklisted_by_user INTEGER,scheme INTEGER)'); const put = db.prepare('INSERT INTO logins VALUES(?,?,?,?,?,?,0)');
+      for (const [url, user, pass, at] of logins) { const iv = randomBytes(12), c = createCipheriv('aes-256-gcm', key, iv); put.run(url, user, Buffer.concat([Buffer.from('v10'), iv, c.update(pass, 'utf8'), c.final(), c.getAuthTag()]), (11644473600 + at) * 1e6, 0, 0); }
+      for (const url of sealed) put.run(url, 'x', Buffer.concat([Buffer.from('v20'), randomBytes(40)]), 1, 0, 0); put.run('https://mai.example/', '', Buffer.alloc(0), 1, 0, 1); db.close(); };
+    chromium('Google/Chrome/User Data', [], ['https://uno.example/', 'https://due.example/']);
+    chromium('Opera Software/Opera Stable', [['https://uno.example/login', 'àнна', 'p"à, ss€1', 5], ['https://www.due.example/', 'luca', 'vecchia', 1], ['https://due.example/', 'luca', 'nuova', 9], ['android://k@app/', 'x', 'y', 1]], ['https://tre.example/']);
+    await b.start(); let p = await b.talk(await b.page('hasty://benvenuto/')); await wait(600);
+    check('the first start has the button', await p.run(`document.querySelector('a[href="hasty://importa/"]').textContent`) === 'Importa password'); await p.run(`document.querySelector('a[href="hasty://importa/"]').click()`); await wait(900);
+    const click = css => p.run(`document.querySelector('${css}').click()`), from = n => click(`.row [data-a=pw-import][data-v="${n}"]`), result = () => p.run(`document.querySelector('#result').hidden?'':document.querySelector('#result p').textContent`);
+    const found = await p.run(`[...document.querySelectorAll('.row [data-a=pw-import]')].map(b=>(b.disabled?'-':'')+b.textContent)`); check('the browsers that are here can be pressed', String(found) === 'Importa da Google Chrome,Importa da Opera,-Importa da Mozilla Firefox,-Importa da Microsoft Edge,-Importa da Brave,Importa da CSV', found);
+    await from('Google Chrome'); await wait(900); check('a browser that keeps them to itself: the three steps, and no password', await p.run(`document.querySelector('[data-guide="Google Chrome"]').hidden===false`) && !existsSync(b.file('password.dat')));
+    await from('Opera'); let r = await until(result); check('one click brings the others', r?.startsWith('2 password importate su 3. 1 c\'era già.') && r.includes('1 è protetta da Opera'), r);
+    const csv = join(b.root, 'esportate.csv'); writeFileSync(csv, 'name,url,username,password\r\nuno,https://uno.example/,àнна,"p""à, ss€1"\r\ndue,https://due.example/,luca,dal-csv\r\nquattro,https://quattro.example/a,marta,"con, virgola"\r\n');
+    await p.run(`document.querySelector('#result').hidden=true`); await from(''); await b.file_for(csv); r = await b.box(6); check('a different password is asked about', r.includes('1 password importata è diversa'), r); await wait(600); r = await b.box(6); check('…then the file in the clear', r.includes('Eliminare il file CSV'), r);
+    r = await until(result); check('a CSV comes in, without doubles', r?.startsWith('1 password importata su 3. 1 c\'era già. 1 sostituita.') && r.includes('File eliminato') && !existsSync(csv), r);
+    await click('#skip'); await wait(900); check('the way on goes back to the welcome', !!(await b.page('hasty://benvenuto/', 3000))); p.close();
+    await b.type('hasty://password/'); p = await b.talk(await b.page('hasty://password/')); await wait(600); const rows = await p.run(`[...document.querySelectorAll('li')].map(l=>l.innerText.replace(/\\s+/g,' ').trim()).join('|')`); check('they are all in the list', rows === 'due.example luca Apri|quattro.example marta Apri|uno.example àнна Apri', rows);
+    for (const [n, want] of [[0, 'dal-csv'], [1, 'con, virgola'], [2, 'p"à, ss€1']]) { await p.run(`document.querySelectorAll('li button')[${n}].click()`); await wait(400); const got = await p.run(`document.querySelector('#pw-pass').value`); check(`…whole: ${n + 1}`, got === want, got); await click('[data-a=pw-close]'); }
+    p.close(); await b.stop();
+    // A profile already in use is offered it once.
+    writeFileSync(b.file('history.jsonl'), '{"url":"https://a.it/","title":"a","at":1}\n'); const s = b.json('impostazioni.json'); s.import_seen = false; writeFileSync(b.file('impostazioni.json'), JSON.stringify(s)); writeFileSync(b.file('sessione.json'), '{"tabs":[]}');
+    await b.start(); check('a profile in use is offered it once', !!(await b.page('hasty://importa/'))); await b.key('W', 1); await wait(600); await b.stop(); writeFileSync(b.file('sessione.json'), '{"tabs":[]}');
+    await b.start(); check('…and only once', !(await b.page('hasty://importa/', 3000))); await b.stop();
+  },
+
   async lists() {
     const stars = () => existsSync(b.file('preferiti.json')) ? b.json('preferiti.json').map(p => p.title).join('') : '';
     const visits = () => readFileSync(b.file('history.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l).title).join('');
@@ -311,7 +398,7 @@ const parts = {
     await click('[data-a=clear-history]'); await wait(300); check('clearing asks first', visits() !== ''); await wait(300); await click('[data-a=clear-history]'); check('…then clears', await until(() => visits() === ''), visits());
 
     const set = (k, v) => p.run(`{const c=document.querySelector('#${k}');c[c.type==='checkbox'?'checked':'value']=${JSON.stringify(v)};c.dispatchEvent(new Event('change',{bubbles:true}))}`);
-    const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', passwords: true };
+    const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', save_passwords: false };
     await p.send('Page.navigate', { url: 'hasty://impostazioni/' }); await wait(700); for (const [k, v] of Object.entries(all)) { await set(k, v); await wait(150); }
     p.close(); await wait(500); await b.stop(); await b.start(); await b.key(0xbc, 1); p = await b.talk(await b.page('hasty://impostazioni/')); await wait(500);
     const kept = await p.run(`Object.fromEntries([...document.querySelectorAll('[data-k]')].map(c=>[c.id,c.type==='checkbox'?c.checked:c.value]))`);
