@@ -8,6 +8,8 @@ a11y.rs    names, keyboard and UI Automation for what app.rs draws
 paint.rs   layout, hit testing, themes, GDI drawing
 rules.rs   pure decisions: address or search, shortcuts, when a tab rests
 store.rs   settings, bookmarks, history, session on disk; reads other browsers' bookmarks
+vault.rs   the saved passwords, closed for this Windows account
+browsers.rs  reads the passwords of other browsers, when asked
 shield.rs  ad and tracker hosts
 defaults.rs  Hasty among the browsers of Windows, in the user's part of the registry
 pages.rs   hasty:// pages
@@ -112,4 +114,4 @@ Each UI Automation object holds only which part it is and asks the window for th
 | A site asks for camera, microphone, position | the engine's own question; for notifications, which the engine refuses in silence, ours, and only after a click |
 | Traces of a private window | its own engine profile in memory; no history, session or settings are written |
 
-Passwords are off by default; when on, the engine stores them in the Windows profile. SmartScreen stays on.
+Offering to save passwords is on by default and can be turned off in the settings; `vault.rs` keeps them, not the engine. SmartScreen stays on.

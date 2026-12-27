@@ -8,7 +8,9 @@ Un browser per Windows 11 pensato per i PC con poca memoria: una finestra nativa
 
 ## Avvio
 
-Serve [Rust](https://rustup.rs) con i Visual Studio Build Tools (C++).
+Scarica `hasty.exe` dall'[ultima versione](https://github.com/vincenzoallocca/hasty/releases/latest) e aprilo. Non è firmato, quindi Windows può mostrare un avviso: accanto al file c'è la sua impronta SHA-256, da confrontare con `Get-FileHash hasty.exe`.
+
+Per compilarlo da te serve [Rust](https://rustup.rs) con i Visual Studio Build Tools (C++).
 
 ```powershell
 cargo build --release
