@@ -200,6 +200,13 @@ pub fn rest(idle_min: u64, asleep: bool, audio: bool, typed: bool, ram_load: u32
     Rest::Keep
 }
 
+/// Whether something that has just fallen is started again: three times in a minute, then no more.
+pub fn again(falls: &mut Vec<u64>, now: u64) -> bool {
+    falls.retain(|t| now.saturating_sub(*t) < 60);
+    falls.push(now);
+    falls.len() <= 3
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +274,13 @@ mod tests {
         assert_eq!(rest(999, true, false, true, 99, 5), Rest::Keep, "typed text is never lost");
         assert_eq!(rest(999, false, true, false, 99, 5), Rest::Keep, "music goes on");
         assert_eq!(rest(999, false, false, false, 99, 0), Rest::Keep, "turned off");
+    }
+
+    #[test]
+    fn falls() {
+        let mut f = Vec::new();
+        assert_eq!([100, 101, 102, 103, 150].map(|t| again(&mut f, t)), [true, true, true, false, false]);
+        assert!(again(&mut f, 211), "a minute of quiet, and it is tried again");
     }
 
     #[test]

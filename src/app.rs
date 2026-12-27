@@ -40,11 +40,12 @@ pub fn app() -> &'static App {
 }
 
 /// Work that must wait until the engine's or the system's callback has returned.
-pub enum Later { Do(Cmd), Close(u32), EngineGone, Import, Export, Press(a11y::Node), Focus(a11y::Node) }
+pub enum Later { Do(Cmd), Close(u32), EngineGone, PageGone(u32), Import, Export, Press(a11y::Node), Focus(a11y::Node) }
 
 const WM_LATER: u32 = WM_APP + 1;
 const SAVE: usize = 1;
 const TICK: usize = 2;
+const AGAIN: usize = 3;
 
 #[derive(Default)]
 struct Tab {
@@ -71,6 +72,8 @@ struct Tab {
     /// What is on screen is the engine's error page.
     failed: bool,
     hidden: Option<Instant>,
+    /// When its page fell, for `rules::again`.
+    falls: Vec<u64>,
 }
 
 impl Tab {
@@ -84,7 +87,8 @@ pub struct App {
     edit: HWND,
     tip: HWND,
     args: Args,
-    first: bool,
+    /// Held by the window that owns the saved session, until it closes.
+    first: Cell<Option<HANDLE>>,
     store: Store,
     settings: RefCell<Settings>,
     bookmarks: RefCell<Vec<Page>>,
@@ -107,7 +111,10 @@ pub struct App {
     editing: Cell<bool>,
     /// Another program is in front.
     away: Cell<bool>,
-    revived: Cell<Option<Instant>>,
+    /// When the engine fell, for `rules::again`.
+    falls: RefCell<Vec<u64>>,
+    /// Failed starts of the engine or of a page area, one after the other.
+    tries: Cell<u32>,
     full: Cell<bool>,
     placed: Cell<WINDOWPLACEMENT>,
     memory: RefCell<String>,
@@ -164,15 +171,16 @@ pub fn run(args: Args) -> Result<()> {
         let store = Store::open(base.join("profili").join(&args.profile)).map_err(|e| Error::new(E_FAIL, format!("La cartella dei dati non si apre: {e}")))?;
         // Only the first normal window of a profile owns its session, until it closes. One opened
         // from another window starts empty and leaves the saved session alone.
-        let first = !args.private && !args.fresh && {
+        let owner = if args.private || args.fresh { None } else {
             let lock: String = store.dir.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
             let owner = CreateMutexW(None, false, &HSTRING::from(format!("Local\\hasty-{}", lock.to_lowercase())))?;
             let free = GetLastError() != ERROR_ALREADY_EXISTS;
             if !free {
                 let _ = CloseHandle(owner);
             }
-            free
+            free.then_some(owner)
         };
+        let first = owner.is_some();
 
         let module: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
@@ -206,11 +214,11 @@ pub fn run(args: Args) -> Result<()> {
         let zooms = RefCell::new(store.load("zoom.json"));
         let theme = paint::theme(args.private, settings.look);
         let a: &'static App = Box::leak(Box::new(App {
-            hwnd, edit, tip, first, store,
+            hwnd, edit, tip, first: Cell::new(owner), store,
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), revived: Cell::new(None), full: Cell::new(false), placed: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), full: Cell::new(false), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), later: Default::default(),
             known: Default::default(), words: Default::default(), drop: Default::default(), removed: Default::default(), args,
         }));
@@ -254,7 +262,6 @@ pub fn run(args: Args) -> Result<()> {
         let _ = ShowWindow(hwnd, how);
         a.select(active);
         engine::start(&base.join("motore")).map_err(|e| Error::new(e.code(), format!("Manca il motore web WebView2 di Microsoft, che fa parte di Windows 11. Si reinstalla da go.microsoft.com/fwlink/p/?LinkId=2124703\n\n{}", e.message())))?;
-        a.log("started");
         SetTimer(Some(hwnd), TICK, 10_000, None);
 
         let mut m = MSG::default();
@@ -328,8 +335,6 @@ impl App {
         self.tabs.borrow().get(self.active.get()).map_or(String::new(), |t| t.pending.clone().unwrap_or_else(|| t.page.url.clone()))
     }
 
-    pub fn log(&self, t: &str) { use std::io::Write; let _ = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("hasty-trace.txt")).and_then(|mut f| writeln!(f, "{} {:?} {t}", std::process::id(), unsafe{GetTickCount64()})); }
-
     pub fn later(&self, what: Later) {
         self.later.borrow_mut().push_back(what);
         let _ = unsafe { PostMessageW(Some(self.hwnd), WM_LATER, WPARAM(0), LPARAM(0)) };
@@ -349,7 +354,7 @@ impl App {
     }
 
     fn save_session(&self) {
-        if !self.first {
+        if self.first.get().is_none() {
             return;
         }
         let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
@@ -377,25 +382,28 @@ impl App {
     // ---- What the engine reports ----
 
     pub fn engine_ready(&self, env: Result<Env>) {
-        self.log(&format!("env {:?}", env.as_ref().map(|_| ())));
         match env {
             Ok(env) => {
                 *self.env.borrow_mut() = Some(env);
                 self.wake(self.current());
             }
-            Err(e) => self.notice(&format!("Il motore web non parte: {}", e.message())),
+            Err(e) => self.try_again(&format!("Il motore web non parte: {}", e.message())),
         }
     }
 
     pub fn tab_ready(&self, id: u32, made: Result<(Controller, View)>, popup: bool) {
-        self.log(&format!("tab {id} {:?}", made.as_ref().map(|_| ())));
         let (ctl, view) = match made {
             Ok(x) => x,
             Err(e) => {
                 self.tab(id, |t| (t.opening, t.progress) = (false, 0));
-                return self.notice(&format!("La scheda non si apre: {}", e.message()));
+                let why = format!("La scheda non si apre: {}", e.message());
+                // The page that asked for a window has had its answer: only our own tabs can be tried again.
+                return if popup { self.notice(&why) } else { self.try_again(&why) };
             }
         };
+        if self.tries.replace(0) > 0 {
+            self.notice("");
+        }
         let Some((url, front)) = self.tab(id, |t| {
             t.opening = false;
             engine::mute(&view, t.muted);
@@ -453,7 +461,6 @@ impl App {
     }
 
     pub fn on_leaving(&self, id: u32, trip: u64) {
-        self.log("leaving");
         self.tab(id, |t| {
             (t.progress, t.trip) = (1, trip);
             (t.asleep, t.typed) = (false, false);
@@ -770,18 +777,50 @@ impl App {
             t.engine.take()
         }).collect();
         drop(dead);
-        let again = self.revived.replace(Some(Instant::now())).is_some_and(|t| t.elapsed().as_secs() < 20);
-        if again {
+        if !rules::again(&mut self.falls.borrow_mut(), store::now()) {
             return self.notice("Il motore web continua a chiudersi. Premi Ricarica per riprovare.");
         }
         self.notice("Il motore web si è chiuso: ricarico la scheda.");
         self.start_engine();
     }
 
+    /// The page's own process fell. The one on screen loads again; the others when they are opened.
+    fn page_gone(&self, id: u32) {
+        let Some(((gone, again), front)) = self.tab(id, |t| {
+            t.audio = false;
+            let gone = if t.hidden.is_some() { t.engine.take() } else { None };
+            if gone.is_some() {
+                (t.asleep, t.back, t.forward, t.progress) = (false, false, false, 0);
+            }
+            (gone, rules::again(&mut t.falls, store::now()))
+        }) else { return };
+        if let Some((c, _)) = gone {
+            let _ = unsafe { c.Close() };
+        } else if front && again {
+            self.run(Cmd::Reload);
+        } else if front {
+            self.notice("Questa pagina continua a chiudersi. Premi Ricarica per riprovare.");
+        }
+        self.redraw();
+    }
+
+    /// An engine that is closing, being updated or short of memory refuses for a while: ask again
+    /// after 0.5, 1, 2, 4 and 8 seconds, then say `why` and leave it to the user.
+    fn try_again(&self, why: &str) {
+        let n = self.tries.get();
+        if n == 5 {
+            self.tries.set(0);
+            return self.notice(&format!("{why} Premi Ricarica per riprovare."));
+        }
+        self.tries.set(n + 1);
+        self.notice("Il motore web non risponde ancora: riprovo da solo.");
+        unsafe { SetTimer(Some(self.hwnd), AGAIN, 500 << n, None) };
+    }
+
     fn start_engine(&self) {
         if let Some(base) = self.store.dir.ancestors().nth(2) {
             if let Err(e) = engine::start(&base.join("motore")) {
-                self.notice(&format!("Il motore web non riparte: {}", e.message()));
+                self.try_again(&format!("Il motore web non riparte: {}", e.message()));
             }
         }
     }
@@ -1882,6 +1921,10 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 a.save_session();
             }
             WM_TIMER if w.0 == TICK => a.tick(),
+            WM_TIMER if w.0 == AGAIN => {
+                let _ = KillTimer(Some(h), AGAIN);
+                a.start_engine();
+            }
             WM_LATER => {
                 let next = a.later.borrow_mut().pop_front();
                 match next {
@@ -1893,6 +1936,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                         }
                     }
                     Some(Later::EngineGone) => a.engine_gone(),
+                    Some(Later::PageGone(id)) => a.page_gone(id),
                     Some(Later::Import) => a.import(),
                     Some(Later::Export) => a.export(),
                     Some(Later::Press(node)) => a.press(node),
@@ -1926,6 +1970,10 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 a.save_session();
                 let _ = ShowWindow(h, SW_HIDE);
+                // The engine takes its time to close: opened again meanwhile, Hasty must find its session free.
+                if let Some(owner) = a.first.take() {
+                    let _ = CloseHandle(owner);
+                }
                 let open: Vec<Controller> = a.tabs.borrow_mut().iter_mut().filter_map(|t| t.engine.take()).map(|e| e.0).collect();
                 for c in open {
                     let _ = c.Close();

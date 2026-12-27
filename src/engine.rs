@@ -173,9 +173,10 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             if let Some(a) = args {
                 a.ProcessFailedKind(&mut kind)?;
             }
-            app().log(&format!("failed {kind:?}"));
             if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
                 app().later(crate::app::Later::EngineGone);
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                app().later(crate::app::Later::PageGone(id));
             }
             Ok(())
         })), &mut t)?;
