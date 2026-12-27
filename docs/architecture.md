@@ -9,6 +9,7 @@ paint.rs   layout, hit testing, themes, GDI drawing
 rules.rs   pure decisions: address or search, shortcuts, when a tab rests
 store.rs   settings, bookmarks, history, session on disk; reads other browsers' bookmarks
 shield.rs  ad and tracker hosts
+defaults.rs  Hasty among the browsers of Windows, in the user's part of the registry
 pages.rs   hasty:// pages
 ```
 
@@ -55,6 +56,16 @@ The welcome (`hasty://benvenuto/`) is a page and not part of the start page, whi
 
 The help page lists every shortcut with the command it runs. A test presses each one through `rules::shortcut`, and fails when a shortcut or a menu line is missing from the page.
 
+## Closing
+
+The engine closes a page without its `beforeunload`. Its own way of asking (`Page.close`) runs the page's farewell as soon as it is allowed to, so a window with many tabs could not be called off half way. `App::close` instead sends every page the event itself, shows one question on the first page that objects, and touches nothing until the user has answered. A page that says nothing for three seconds counts as stuck and gets the question too: it can never hold the window. Pages nobody has clicked or typed in have no say, as in Chromium.
+
+## One window for links
+
+Each normal window carries a mark with the hash of its profile's folder. An EXE started with an address looks for that mark, hands the address over with `WM_COPYDATA` and ends. The window reads it as text and passes it through `rules::from_outside`.
+
+The saved session is still the first window's only. Every window is its own process: saving the others means telling a window closed on purpose from one closed with the browser, and never reopening one that is still open.
+
 ## Threads and callbacks
 
 Everything runs on the window's thread. Windows and the engine can call back in while being called, so no `RefCell` borrow is held across such a call. Work asked for inside an engine callback is queued (`Later`) and done after it returns, because the engine waits for its callbacks.
@@ -77,6 +88,8 @@ Each UI Automation object holds only which part it is and asks the window for th
 | `javascript:` or `user@host` in the bar | searched, never opened |
 | A bad certificate | the engine's warning page; the lock becomes a warning for that host |
 | Windows nobody clicked for | refused |
+| An address from another program | the bar's rules, then only `http`, `https` and files of this computer; after `--link` nothing is an option |
+| A site asks for camera, microphone, position | the engine's own question; for notifications, which the engine refuses in silence, ours, and only after a click |
 | Traces of a private window | its own engine profile in memory; no history, session or settings are written |
 
 Passwords are off by default; when on, the engine stores them in the Windows profile. SmartScreen stays on.

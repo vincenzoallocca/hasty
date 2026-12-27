@@ -117,7 +117,7 @@ fn engines(s: &Settings) -> String {
     row("search", "Motore di ricerca", "Dove vengono cercate le parole che scrivi nella barra in alto.", choice("search", &s.search, &SEARCH))
 }
 
-pub fn settings(s: &Settings, private: bool) -> (String, String) {
+pub fn settings(s: &Settings, private: bool, registered: bool) -> (String, String) {
     let mut b = String::new();
     if private {
         b += "<p>Questa è una finestra privata: le modifiche valgono solo finché resta aperta.</p>";
@@ -125,6 +125,12 @@ pub fn settings(s: &Settings, private: bool) -> (String, String) {
     b += &engines(s);
     b += &row("restore", "Riapri le schede all'avvio", "Ritrovi le schede che avevi lasciato aperte. Ognuna si carica solo quando la apri.", check("restore", s.restore));
     b += &row("look", "Aspetto", "Colori chiari o scuri, per il browser e per i siti che hanno due versioni.", choice("look", &s.look.to_string(), &[("Come Windows", "0"), ("Chiaro", "1"), ("Scuro", "2")]));
+    b += "<h2>Browser predefinito</h2><p class=\"soft\">I link delle altre app si aprono nel browser predefinito. Il pulsante mette Hasty fra quelli che Windows ti fa scegliere e apre la pagina delle app predefinite: lì scegli tu.</p><div class=\"acts\"><button data-a=\"browser\" data-v=\"true\">Scegli il browser predefinito</button>";
+    if registered {
+        b += "<button data-a=\"browser\" data-v=\"false\" data-sure=\"Conferma: togli Hasty\">Togli Hasty dai browser di Windows</button></div><p class=\"soft\">Hasty è fra i browser di Windows. Se sposti il suo file, premi di nuovo il primo pulsante; prima di eliminarlo, premi il secondo.</p>";
+    } else {
+        b += "</div>";
+    }
     b += "<h2>Memoria</h2>";
     b += &row("sleep_after", "Sospendi le schede ferme", "Quando non la guardi da questo tempo, una scheda smette di lavorare: le chat lì dentro non avvisano più. Dopo un altro po' libera la memoria e si ricarica quando ci torni, ma non se ci hai scritto qualcosa. Le schede che suonano restano attive.",
         choice("sleep_after", &s.sleep_after.to_string(), &[("Dopo 1 minuto", "1"), ("Dopo 5 minuti", "5"), ("Dopo 15 minuti", "15"), ("Dopo 1 ora", "60"), ("Mai", "0")]));
@@ -136,8 +142,22 @@ pub fn settings(s: &Settings, private: bool) -> (String, String) {
     b += &row("tracking", "Protezione dal tracciamento", "Limita chi ti segue da un sito all'altro. “Rigorosa” ferma di più, ma alcuni siti possono non funzionare.",
         choice("tracking", &s.tracking.to_string(), &[("Spenta", "0"), ("Di base", "1"), ("Bilanciata", "2"), ("Rigorosa", "3")]));
     b += &row("passwords", "Proponi di salvare le password", "Restano nel tuo profilo Windows e vengono scritte da sole nei siti. Qui non puoi ancora rivederle.", check("passwords", s.passwords));
+    b += "<p class=\"soft\">Fotocamera, microfono, posizione, notifiche: <a href=\"hasty://permessi/\">che cosa hai permesso a ogni sito</a>.</p>";
     b += "<h2>Ricominciare da zero</h2><p class=\"soft\">Esci da tutti i siti e perdi ciò che hanno tenuto su questo PC; considera perse anche le password salvate qui. Preferiti e cronologia restano.</p><div class=\"acts\"><button data-a=\"clear-data\" data-sure=\"Conferma: esci da tutti i siti\">Cancella cookie e dati dei siti</button></div>";
     wrap("impostazioni", "Impostazioni", &b)
+}
+
+/// The answers given to the sites, each one still to be changed.
+pub fn permits(list: &[crate::engine::Permit]) -> (String, String) {
+    let mut b = String::from("<p>Quando un sito chiede la fotocamera, il microfono, la posizione o di mandarti notifiche, decidi tu. La risposta vale anche le volte dopo, e qui la puoi cambiare.</p>");
+    if list.is_empty() {
+        b += "<p class=\"soft\">Per ora nessun sito ha una risposta.</p>";
+    }
+    for (i, (name, kind, site, on)) in list.iter().enumerate() {
+        let options: String = [("Chiedi ogni volta", 0, false), ("Consenti", 1, *on), ("Blocca", 2, !on)].iter().map(|(t, v, now)| format!("<option value=\"{v}\"{}>{t}</option>", if *now { " selected" } else { "" })).collect();
+        b += &row(&format!("p{i}"), &escape(site), name, format!("<select id=\"p{i}\" data-k=\"permit {kind} {}\" aria-describedby=\"p{i}-why\">{options}</select>", escape(site)));
+    }
+    wrap("impostazioni", "Permessi dei siti", &b)
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -206,7 +226,7 @@ pub fn help() -> (String, String) {
         <h2>Come risparmio memoria?</h2><p>Di solito non serve fare niente: le schede che non guardi si fermano dopo qualche minuto e più tardi liberano la memoria, prima se il PC è quasi pieno. Il tempo lo scegli nelle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p><p>Per fermarle subito, menu “…” e poi “Sospendi le altre schede”. Il numero nella barra dice quanta memoria usa il browser: un clic apre la pagina <a href=\"hasty://memoria/\">Memoria</a>, che la spiega. Chiudere le schede che non servono resta il modo più sicuro.</p>\
         <h2>Che cosa viene bloccato, e come permetto un sito?</h2><p>Le richieste alle grandi reti di pubblicità e tracciamento, e le finestre che un sito apre senza un tuo clic. Se una pagina non funziona, scrivi il sito in “Siti senza blocco” nelle <a href=\"hasty://impostazioni/\">Impostazioni</a> e ricaricala. Le finestre senza clic restano chiuse per tutti.</p>\
         <h2>Che cosa fa una finestra privata?</h2><p>Si apre con <kbd>Ctrl+Maiusc+N</kbd> ed è rosso scuro. Quando la chiudi spariscono cronologia, cookie e dati dei siti; restano i file scaricati e i preferiti che aggiungi. Non ti nasconde ai siti, a chi gestisce la rete o al tuo operatore.</p>\
-        <h2>Che cosa non fa ancora questo browser?</h2><p>Non ha estensioni, né un account che porti i preferiti su altri dispositivi. Può salvare le password, ma non mostrarle né importarle. All'avvio riapre solo le schede della prima finestra, non quelle delle finestre aperte dopo. Chiude una scheda senza chiedere conferma. Non può essere il browser predefinito di Windows.</p><h2>Scorciatoie</h2>");
+        <h2>Che cosa non fa ancora questo browser?</h2><p>Non ha estensioni, né un account che porti i preferiti su altri dispositivi. Può salvare le password, ma non mostrarle né importarle. All'avvio riapre solo le schede della prima finestra, non quelle delle finestre aperte dopo.</p><h2>Scorciatoie</h2>");
     for (group, keys) in KEYS {
         b += &format!("<h3>{group}</h3><dl>");
         for (keys, what, _) in *keys {
@@ -310,7 +330,7 @@ mod tests {
         let hostile = Settings { allow: vec!["\"><img src=x onerror=alert(1)>".into()], ..Settings::default() };
         let list = std::slice::from_ref(&p);
         let usage = Usage { shell: 1, engine: Vec::new(), tabs: vec![(1, p.title.clone(), "In uso")], free: 1, total: 2 };
-        for (html, policy) in [history(list, 9, true, false), bookmarks(list, &[("Chrome", 2)]), settings(&hostile, false), memory(&usage), welcome(&hostile, &[("Edge", 1)]), help()] {
+        for (html, policy) in [history(list, 9, true, false), bookmarks(list, &[("Chrome", 2)]), settings(&hostile, false, true), permits(&[("Posizione", 3, p.url.clone(), true)]), memory(&usage), welcome(&hostile, &[("Edge", 1)]), help()] {
             assert!(!html.contains("<img") && !html.contains("<script>alert") && !html.contains("\" onfocus="));
             let nonce = policy.split("nonce-").nth(1).unwrap().split('\'').next().unwrap();
             assert_eq!(html.matches("<script").count(), 1);
