@@ -219,19 +219,20 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             }
             Ok(())
         })), &mut t)?;
-        view.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-            if let Some(a) = args {
+        view.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |v, args| {
+            if let (Some(a), Some(v)) = (args, v) {
                 // Only the browser's own pages may ask for anything.
                 let said = text(|p| a.TryGetWebMessageAsString(p));
-                if text(|p| a.Source(p)).starts_with("hasty://") {
+                let from = text(|p| a.Source(p));
+                if from.starts_with("hasty://") {
                     app().on_message(id, &said);
                 }
-                // Any page may say these two: they only keep its tab.
-                heard(id, &said);
+                heard(id, &said, &from, Place::Page(v));
             }
             Ok(())
         })), &mut t)?;
         view.AddScriptToExecuteOnDocumentCreated(WATCH, None)?;
+        view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(LOGIN), None)?;
         if let Ok(v) = view.cast::<ICoreWebView2_4>() {
             v.add_FrameCreated(&FrameCreatedEventHandler::create(Box::new(move |_, args| {
                 args.map_or(Ok(()), |a| listen(id, &a.Frame()?))
@@ -489,11 +490,12 @@ pub fn keys(vk: u32) -> Option<crate::rules::Cmd> {
 /// The profile's own switches; they are kept by the engine and shared by its tabs.
 pub fn apply(view: &View, s: &crate::store::Settings) -> Result<()> {
     unsafe {
+        // Hasty keeps the passwords itself; the engine still fills those it had saved before.
         let p = view.cast::<ICoreWebView2_13>()?.Profile()?;
         p.SetPreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME(s.look.clamp(0, 2)))?;
         p.cast::<ICoreWebView2Profile3>()?
             .SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL(s.tracking.clamp(0, 3)))?;
-        p.cast::<ICoreWebView2Profile6>()?.SetIsPasswordAutosaveEnabled(s.passwords)
+        p.cast::<ICoreWebView2Profile6>()?.SetIsPasswordAutosaveEnabled(false)
     }
 }
 
@@ -511,7 +513,7 @@ pub fn clear_data(view: &View) -> Result<()> {
     unsafe {
         view.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingDataAll(
             &ClearBrowsingDataCompletedHandler::create(Box::new(|done| {
-                app().notice(if done.is_ok() { "Cookie, cache e dati dei siti cancellati." } else { "Non sono riuscito a cancellare i dati dei siti." });
+                app().notice(if done.is_ok() { "Cookie, cache e dati dei siti cancellati. Le password salvate in Hasty sono rimaste." } else { "Non sono riuscito a cancellare i dati dei siti." });
                 Ok(())
             })),
         )
@@ -522,6 +524,13 @@ pub fn clear_data(view: &View) -> Result<()> {
 pub fn tell(view: &View, line: &str) {
     if text(|p| unsafe { view.Source(p) }).starts_with("hasty://") {
         let _ = unsafe { view.PostWebMessageAsString(&HSTRING::from(line)) };
+    }
+}
+
+/// An answer with parts, for a page of the browser's own.
+pub fn answer(view: &View, what: &serde_json::Value) {
+    if text(|p| unsafe { view.Source(p) }).starts_with("hasty://") {
+        let _ = unsafe { view.PostWebMessageAsJson(&HSTRING::from(what.to_string())) };
     }
 }
 
@@ -551,11 +560,67 @@ for(const n of ['getUserMedia','getDisplayMedia'])if(media&&media[n])media[n]=ne
 if(window.RTCPeerConnection)window.RTCPeerConnection=new Proxy(RTCPeerConnection,{construct(f,a,n){const c=Reflect.construct(f,a,n),r=new WeakRef(c);c.addEventListener('connectionstatechange',()=>{const c=r.deref();if(c&&c.connectionState==='connected')use(()=>r.deref()?.connectionState==='connected')});return c}});
 addEventListener('enterpictureinpicture',e=>{const v=e.target;use(()=>document.pictureInPictureElement===v)},true)})()");
 
-fn heard(id: u32, what: &str) {
+/// The fields of a login: every password field that can be seen, the one to fill, and the user's name.
+/// `last` is a password field that may since have become plain text, to show what is in it.
+macro_rules! fields { () => { "const seen=e=>!e.disabled&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+const find=last=>{const old=e=>e.autocomplete.includes('current-password'),strange=e=>/new-password|one-time/.test(e.autocomplete),texts=r=>[...r.querySelectorAll('input')].filter(e=>e!==last&&/^(text|email|tel)$/.test(e.type)&&seen(e));
+let all=[...document.querySelectorAll('input[type=password]')].filter(seen);if(!all.length&&last&&last.isConnected&&seen(last))all=[last];
+const p=all.length===1&&!strange(all[0])?all[0]:all.find(old)||null,any=p||all[all.length-1];let u;
+if(any){const t=texts(any.form||document);u=t.find(e=>/username|email/.test(e.autocomplete))||t.filter(e=>e.compareDocumentPosition(any)&4).pop()}
+else u=texts(document).find(e=>e.autocomplete.includes('username')||/^(username|user_?id|login|identifier)/i.test(e.name||e.id));
+return {all,p,u:u||null}};" } }
+
+/// Runs in every web page: asks for a login when it sees where one goes, and says what the user sent.
+/// The answer never comes back this way, where the page could listen: see `fill`.
+/// shortcut: fields inside a shadow root are not seen; look for them there when a site that matters needs it.
+const LOGIN: &str = concat!("(()=>{const w=window.chrome&&chrome.webview;if(!w||!/^https?:$/.test(location.protocol))return;const say=w.postMessage.bind(w);", fields!(), "
+let last=null,picked=false;const done=new WeakSet;
+const ask=()=>{const f=find(last),e=f.p||f.u;if(!e||done.has(e)||e.value)return;done.add(e);say('hasty:chiede '+JSON.stringify({u:f.u?f.u.value:''}))};
+const look=()=>{if(window.top===window)ask()};
+document.addEventListener('DOMContentLoaded',look);addEventListener('load',()=>{look();setTimeout(look,1500)});
+addEventListener('focusin',e=>{const t=e.target;if(!e.isTrusted||t.localName!=='input')return;if(t.type==='password')last=t;ask()},true);
+const take=()=>{const f=find(last),full=f.all.filter(e=>e.value),p=full[full.length-1];if(!p){if(f.u&&f.u.value)say('hasty:utente '+f.u.value);return}
+say('hasty:accede '+JSON.stringify({u:f.u?f.u.value:'',p:p.value}));for(const t of [700,2000,5000])setTimeout(()=>{if(!p.isConnected||!seen(p))say('hasty:entrato')},t)};
+addEventListener('submit',e=>{if(e.isTrusted)take()},true);
+addEventListener('keydown',e=>{if(e.isTrusted&&e.key==='Enter'&&e.target.localName==='input')take()},true);
+addEventListener('click',e=>{if(!e.isTrusted||!e.target.closest)return;if(e.target.closest('button,input[type=submit],[role=button]'))return take();
+const t=e.target;if(t.localName!=='input'||t.value&&picked)return;const f=find(last);if(t===f.p||t===f.u){picked=true;say('hasty:sceglie')}},true)})()");
+
+/// The page, or the frame inside it, that asked for a login.
+pub enum Place { Page(View), Frame(ICoreWebView2Frame) }
+
+/// Writes a login where it was asked for. The words go inside a script that first checks where it is:
+/// a page that took the other's place meanwhile gets nothing. `over` also replaces what is written there.
+pub fn fill(place: &Place, site: &str, user: &str, pass: &str, over: bool) -> Result<()> {
+    let js = format!("(()=>{{if(location.origin!=={})return;{}const f=find(),put=(e,v)=>{{if(!e||!v||e.value&&!{over}||e.value===v)return;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v);for(const t of ['input','change'])e.dispatchEvent(new Event(t,{{bubbles:true}}))}};put(f.u,{});put(f.p,{})}})()",
+        serde_json::json!(site), fields!(), serde_json::json!(user), serde_json::json!(pass));
+    match place {
+        Place::Page(v) => ask(v, &js, |_| {}),
+        Place::Frame(f) => unsafe { f.cast::<ICoreWebView2Frame2>()?.ExecuteScript(&HSTRING::from(js), &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())))) },
+    }
+}
+
+/// Whether the page still shows a field for a password: then the login has not gone through.
+pub fn still_asks(view: &View, then: impl FnOnce(bool) + 'static) -> Result<()> {
+    ask(view, concat!("(()=>{", fields!(), "return find().all.length>0})()"), move |yes| then(yes != false))
+}
+
+/// What a page says through the two scripts. Any page can say the same by itself: the first two only
+/// keep its tab, and the others only ever get it a login of the site it is on, `from`.
+fn heard(id: u32, what: &str, from: &str, place: Place) {
     match what {
-        "hasty:scritto" => app().on_wrote(id),
-        "hasty:usa" => app().on_use(id),
+        "hasty:scritto" => return app().on_wrote(id),
+        "hasty:usa" => return app().on_use(id),
+        "hasty:sceglie" => return app().later(crate::app::Later::Pick(id, place, from.into())),
+        "hasty:entrato" => return app().on_entered(id),
         _ => {}
+    }
+    if let Some(user) = what.strip_prefix("hasty:utente ") {
+        app().on_user(id, from, user);
+    } else if let Some((asks, said)) = what.strip_prefix("hasty:chiede ").map(|s| (true, s)).or(what.strip_prefix("hasty:accede ").map(|s| (false, s))) {
+        let Ok(m) = serde_json::from_str::<serde_json::Value>(said) else { return };
+        let (user, pass) = (m["u"].as_str().unwrap_or(""), m["p"].as_str().unwrap_or(""));
+        if asks { app().on_asks(place, from, user) } else { app().on_login(id, from, user, pass) }
     }
 }
 
@@ -563,9 +628,9 @@ fn heard(id: u32, what: &str) {
 fn listen(id: u32, frame: &ICoreWebView2Frame) -> Result<()> {
     let mut t = 0i64;
     unsafe {
-        frame.cast::<ICoreWebView2Frame2>()?.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-            if let Some(a) = args {
-                heard(id, &text(|p| a.TryGetWebMessageAsString(p)));
+        frame.cast::<ICoreWebView2Frame2>()?.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |f, args| {
+            if let (Some(a), Some(f)) = (args, f) {
+                heard(id, &text(|p| a.TryGetWebMessageAsString(p)), &text(|p| a.Source(p)), Place::Frame(f));
             }
             Ok(())
         })), &mut t)?;

@@ -4,6 +4,7 @@
 //! so no `RefCell` borrow is ever held across a call to either of them.
 
 use crate::{
+    browsers,
     defaults,
     engine::{self, Controller, Env, Opener, View},
     pages,
@@ -11,6 +12,7 @@ use crate::{
     rules::{self, Cmd, Rest, Trail},
     shield,
     store::{self, Page, Session, Settings, Store},
+    vault::{self, Login, Vault},
     Args,
 };
 use std::{
@@ -42,7 +44,7 @@ pub fn app() -> &'static App {
 }
 
 /// Work that must wait until the engine's or the system's callback has returned.
-pub enum Later { Do(Cmd), Close(u32), Leave, Notify(u32, engine::Question), EngineGone(u32), PageGone(u32, u32), Import, Export, Open(Vec<String>), Browser(bool), Press(a11y::Node), Focus(a11y::Node) }
+pub enum Later { Do(Cmd), Close(u32), Leave, Notify(u32, engine::Question), EngineGone(u32), PageGone(u32, u32), Import, Export, Open(Vec<String>), Browser(bool), Pick(u32, engine::Place, String), Offer, Passwords(String), Press(a11y::Node), Focus(a11y::Node) }
 
 const WM_LATER: u32 = WM_APP + 1;
 const SAVE: usize = 1;
@@ -193,13 +195,17 @@ pub struct App {
     drop: RefCell<Option<IAutoCompleteDropDown>>,
     /// The last page taken out of the bookmarks (true) or the history, and its place, for one undo.
     removed: RefCell<Option<(bool, usize, Page)>>,
+    /// A login just sent from a tab, until it is known whether it went through.
+    sent: RefCell<Option<(u32, Login, Instant)>>,
+    /// The name written on the first page of a login in two pages: tab, site, name.
+    named: RefCell<(u32, String, String)>,
 }
 
 /// The menu, in order; an empty name is a line. The place in the list is the command's number.
 pub const MENU: &[(Cmd, &str)] = &[
     (Cmd::NewTab, "Nuova scheda\tCtrl+T"), (Cmd::NewWindow, "Nuova finestra\tCtrl+N"), (Cmd::PrivateWindow, "Nuova finestra privata\tCtrl+Maiusc+N"),
     (Cmd::ReopenTab, "Riapri scheda chiusa\tCtrl+Maiusc+T"), (Cmd::TabList, "Elenco delle schede\tCtrl+Maiusc+A"), (Cmd::Find, ""),
-    (Cmd::Bookmarks, "Preferiti\tCtrl+Maiusc+O"), (Cmd::History, "Cronologia\tCtrl+H"), (Cmd::Downloads, "Download\tCtrl+J"), (Cmd::Find, ""),
+    (Cmd::Bookmarks, "Preferiti\tCtrl+Maiusc+O"), (Cmd::Passwords, "Password"), (Cmd::History, "Cronologia\tCtrl+H"), (Cmd::Downloads, "Download\tCtrl+J"), (Cmd::Find, ""),
     (Cmd::Find, "Trova nella pagina\tCtrl+F"), (Cmd::Zoom(1), "Ingrandisci\tCtrl++"), (Cmd::Zoom(-1), "Riduci\tCtrl+-"), (Cmd::Zoom(0), "Dimensione normale\tCtrl+0"),
     (Cmd::FullScreen, "Schermo intero\tF11"), (Cmd::Print, "Stampa…\tCtrl+P"), (Cmd::Find, ""),
     (Cmd::SleepOthers, "Sospendi le altre schede"), (Cmd::Memory, "Memoria\tMaiusc+Esc"), (Cmd::Find, ""),
@@ -322,7 +328,7 @@ pub fn run(args: Args) -> Result<()> {
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
             hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
-            known: Default::default(), words: Default::default(), drop: Default::default(), removed: Default::default(), args,
+            known: Default::default(), words: Default::default(), drop: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
 
@@ -343,9 +349,18 @@ pub fn run(args: Args) -> Result<()> {
                 active = open.len() - 1;
             }
         }
+        // A profile already in use never sees the welcome: once, it is offered the passwords on their own.
+        let used = !a.bookmarks.borrow().is_empty() || !a.store.history().is_empty();
+        if first && a.args.open.is_empty() && !a.settings.borrow().import_seen {
+            if used {
+                open.push(Page { url: pages::IMPORT.into(), ..Default::default() });
+                active = open.len() - 1;
+            }
+            a.set("import_seen", "true");
+        }
         if open.is_empty() {
             // The welcome comes back until it is dismissed or this profile has something of its own.
-            let new = first && a.settings.borrow().welcome && a.bookmarks.borrow().is_empty() && a.store.history().is_empty();
+            let new = first && a.settings.borrow().welcome && !used;
             open.push(Page { url: if new { pages::WELCOME.into() } else { String::new() }, ..Default::default() });
         }
         a.tabs.borrow_mut().extend(open.into_iter().map(|page| Tab { id: a.number(), page, hidden: Some(Instant::now()), ..Default::default() }));
@@ -685,6 +700,11 @@ impl App {
         let Some((Some(page), front)) = page else { return false };
         if front && !fault.is_empty() {
             self.arrange();
+        }
+        if ok && self.sent.borrow().as_ref().is_some_and(|s| s.0 == id) {
+            if let Some(v) = self.tab(id, |t| t.engine.as_ref().map(|e| e.1.clone())).and_then(|v| v.0) {
+                let _ = engine::still_asks(&v, move |yes| if !yes { app().on_entered(id) });
+            }
         }
         self.weigh();
         let web = page.url.starts_with("http://") || page.url.starts_with("https://");
@@ -1215,6 +1235,7 @@ impl App {
             Cmd::Star => self.star(),
             Cmd::History => self.own("cronologia"),
             Cmd::Bookmarks => self.own("preferiti"),
+            Cmd::Passwords => self.own("password"),
             Cmd::Settings => self.own("impostazioni"),
             Cmd::Memory => self.own("memoria"),
             Cmd::Help => self.own("aiuto"),
@@ -1518,6 +1539,8 @@ impl App {
             "memoria" => pages::memory(&self.usage()),
             "aiuto" => pages::help(),
             "benvenuto" => pages::welcome(&self.settings.borrow(), &offers(&bookmarks())),
+            "password" => pages::passwords(Vault::load(&self.store).ok().as_ref(), private),
+            "importa" => pages::import(&browsers::ALL.map(|n| (n, browsers::here(n))), self.old_passwords().map_or(0, |f| f.logins.len()), private),
             "permessi" => pages::permits(&self.permits.borrow()),
             _ => pages::settings(&self.settings.borrow(), private, defaults::registered(defaults::ROOT)),
         };
@@ -1582,6 +1605,14 @@ impl App {
                 self.later(Later::Close(id));
             }
             "browser" => self.later(Later::Browser(v == "true")),
+            "pw-import" => self.later(Later::Passwords(v)),
+            "pw-browser" => {
+                let exe = match v.as_str() { "Google Chrome" => w!("chrome.exe"), "Mozilla Firefox" => w!("firefox.exe"), "Microsoft Edge" => w!("msedge.exe"), "Opera" => w!("opera.exe"), "Brave" => w!("brave.exe"), _ => return };
+                if unsafe { ShellExecuteW(Some(self.hwnd), None, exe, None, None, SW_SHOWNORMAL) }.0 as usize <= 32 {
+                    self.tell(id, &format!("{v} non si apre da qui: aprilo tu."));
+                }
+            }
+            "pw-open" | "pw-save" | "pw-delete" | "pw-ask" | "pw-reset" => self.on_vault(id, &get("a"), &v),
             "downloads" => self.later(Later::Do(Cmd::Downloads)),
             // The engine stands still while its callback has a dialog open.
             "import" => self.later(Later::Import),
@@ -1627,7 +1658,8 @@ impl App {
                 "sleep_after" => s.sleep_after = value.parse().unwrap_or(s.sleep_after),
                 "block_ads" => s.block_ads = on,
                 "tracking" => s.tracking = value.parse().unwrap_or(s.tracking).clamp(0, 3),
-                "passwords" => s.passwords = on,
+                "save_passwords" => s.save_passwords = on,
+                "import_seen" => s.import_seen = on,
                 "look" => s.look = value.parse().unwrap_or(s.look).clamp(0, 2),
                 "allow" => s.allow = allow,
                 "welcome" => s.welcome = on,
@@ -1654,7 +1686,7 @@ impl App {
     }
 
     fn import(&self) {
-        let Some(path) = self.ask_file(false) else { return };
+        let Some(path) = self.ask_file(false, w!("Preferiti (HTML)"), w!("*.html;*.htm"), w!("html")) else { return };
         match std::fs::read(&path) {
             Ok(bytes) => self.add_bookmarks(store::bookmarks_from_html(&String::from_utf8_lossy(&bytes))),
             Err(e) => self.notice(&format!("Il file non si legge: {e}")),
@@ -1663,7 +1695,7 @@ impl App {
 
     fn export(&self) {
         let list: Vec<Page> = self.store.load("preferiti.json");
-        if let Some(path) = self.ask_file(true) {
+        if let Some(path) = self.ask_file(true, w!("Preferiti (HTML)"), w!("*.html;*.htm"), w!("html")) {
             match store::write_whole(&path, store::bookmarks_to_html(&list).as_bytes()) {
                 Ok(()) => self.notice(&format!("Preferiti salvati in {}", path.display())),
                 Err(e) => self.keep(Err(e)),
@@ -1671,11 +1703,257 @@ impl App {
         }
     }
 
-    fn ask_file(&self, save: bool) -> Option<PathBuf> {
+    // ---- Passwords ----
+
+    fn vault_fault(&self) -> String {
+        "Le password salvate non si aprono: sono legate a un altro account di Windows, o il file è rovinato. Non le ho toccate.".into()
+    }
+
+    /// Reads the passwords, changes them and writes them back. Says so when it cannot.
+    fn change_vault<R>(&self, f: impl FnOnce(&mut Vault) -> R) -> Option<R> {
+        let Ok(mut v) = Vault::load(&self.store) else {
+            self.notice(&self.vault_fault());
+            return None;
+        };
+        let r = f(&mut v);
+        let done = v.save(&self.store);
+        let kept = done.is_ok();
+        self.keep(done);
+        kept.then_some(r)
+    }
+
+    /// What the web engine had saved in this profile, before Hasty kept passwords.
+    fn old_passwords(&self) -> Option<browsers::Found> {
+        if self.args.private {
+            return None;
+        }
+        browsers::engine(&self.store.dir.ancestors().nth(2)?.join("motore"), &self.args.profile)
+    }
+
+    /// A page has an empty login: the one used last goes there, or the one of the name already written.
+    pub fn on_asks(&self, place: engine::Place, from: &str, user: &str) {
+        let Some(site) = vault::site(from).filter(|_| Vault::exists(&self.store)) else { return };
+        let Ok(v) = Vault::load(&self.store) else { return };
+        let all = v.fitting(&site);
+        if let Some(l) = all.iter().find(|l| user.is_empty() || l.user.eq_ignore_ascii_case(user)) {
+            let _ = engine::fill(&place, &site, &l.user, &l.pass, false);
+        }
+    }
+
+    /// A click on the field of a site with several logins: which one?
+    fn pick_login(&self, id: u32, place: engine::Place, from: &str) {
+        if id != self.current() || self.away.get() || !Vault::exists(&self.store) {
+            return;
+        }
+        let (Some(site), Ok(v)) = (vault::site(from), Vault::load(&self.store)) else { return };
+        let all = v.fitting(&site);
+        if all.len() < 2 {
+            return;
+        }
+        let names: Vec<(String, bool)> = all.iter().map(|l| (if l.user.is_empty() { "(senza nome)".into() } else { l.user.chars().take(60).collect::<String>().replace('&', "&&") }, true)).collect();
+        let mut at = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut at) };
+        if let Some(l) = self.popup(&names, None, at).and_then(|i| all.get(i)) {
+            let _ = engine::fill(&place, &site, &l.user, &l.pass, true);
+        }
+        self.focus_page();
+    }
+
+    pub fn on_user(&self, id: u32, from: &str, user: &str) {
+        if let Some(site) = vault::site(from).filter(|_| user.len() <= vault::LONGEST) {
+            *self.named.borrow_mut() = (id, site, user.into());
+        }
+    }
+
+    /// The user has sent a login. It is offered for saving once the page has moved on.
+    pub fn on_login(&self, id: u32, from: &str, user: &str, pass: &str) {
+        let Some(site) = vault::site(from) else { return };
+        if self.args.private || !self.settings.borrow().save_passwords || pass.is_empty() || pass.len() > vault::LONGEST || user.len() > vault::LONGEST {
+            return;
+        }
+        let named = self.named.borrow();
+        let user = if user.is_empty() && named.0 == id && named.1 == site { &named.2 } else { user };
+        *self.sent.borrow_mut() = Some((id, Login { site, user: user.into(), pass: pass.into(), at: store::now() }, Instant::now()));
+    }
+
+    pub fn on_entered(&self, id: u32) {
+        if self.sent.borrow().as_ref().is_some_and(|s| s.0 == id) {
+            self.later(Later::Offer);
+        }
+    }
+
+    fn offer_password(&self) {
+        let Some((_, new, _)) = self.sent.borrow_mut().take().filter(|s| s.2.elapsed().as_secs() < 60) else { return };
+        let Ok(v) = Vault::load(&self.store) else { return self.notice(&self.vault_fault()) };
+        if v.never.iter().any(|s| vault::same(s, &new.site)) {
+            return;
+        }
+        let old = v.at(&new.site, &new.user).map(|i| &v.logins[i]);
+        if let Some(l) = old.filter(|l| l.pass == new.pass) {
+            // Only which one was used last, and not at every visit.
+            if new.at > l.at + 86_400 {
+                self.change_vault(|v| v.replace(vec![new]));
+            }
+            return;
+        }
+        let update = old.is_some();
+        drop(v);
+        let who = if new.user.is_empty() { String::new() } else { format!("\nUtente: {}", new.user.chars().take(80).collect::<String>()) };
+        match self.choose(&format!("{} la password di {}?", if update { "Aggiornare" } else { "Salvare" }, rules::pretty(&new.site)), &format!("Resta su questo PC, chiusa con il tuo account di Windows.{who}"),
+            &[if update { "Aggiorna" } else { "Salva" }, "Non ora", "Mai per questo sito"]) {
+            Some(0) => { self.change_vault(|v| v.replace(vec![new])); }
+            Some(2) => { self.change_vault(|v| v.never.push(new.site.clone())); }
+            _ => {}
+        }
+    }
+
+    /// A question with its own buttons; the place of the one pressed.
+    fn choose(&self, question: &str, more: &str, buttons: &[&str]) -> Option<usize> {
+        const FIRST: i32 = 100;
+        let words: Vec<HSTRING> = buttons.iter().map(|b| HSTRING::from(*b)).collect();
+        let list: Vec<TASKDIALOG_BUTTON> = words.iter().enumerate().map(|(i, b)| TASKDIALOG_BUTTON { nButtonID: FIRST + i as i32, pszButtonText: PCWSTR(b.as_ptr()) }).collect();
+        let (question, more) = (HSTRING::from(question), HSTRING::from(more));
+        let how = TASKDIALOGCONFIG {
+            cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: self.hwnd,
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+            pszWindowTitle: w!("Hasty"),
+            pszMainInstruction: PCWSTR(question.as_ptr()),
+            pszContent: PCWSTR(more.as_ptr()),
+            cButtons: list.len() as u32,
+            pButtons: list.as_ptr(),
+            nDefaultButton: FIRST,
+            ..Default::default()
+        };
+        let mut pressed = 0;
+        unsafe { TaskDialogIndirect(&how, Some(&mut pressed), None, None) }.ok()?;
+        usize::try_from(pressed - FIRST).ok()
+    }
+
+    /// Brings passwords here: from the browser called `name`, or from a file when it is empty.
+    fn import_passwords(&self, name: &str) {
+        let id = self.current();
+        let old = name == pages::OLD;
+        if self.args.private {
+            return self.tell(id, "Da una finestra privata non si importa: usa una finestra normale.");
+        }
+        let (list, more, file) = if name.is_empty() {
+            let Some(path) = self.ask_file(false, w!("Password (CSV)"), w!("*.csv"), w!("csv")) else { return };
+            let Ok(mut bytes) = std::fs::read(&path) else { return self.tell(id, "Il file non si legge.") };
+            let read = vault::from_csv(&String::from_utf8_lossy(&bytes));
+            vault::wipe(&mut bytes);
+            match read {
+                Some((list, no)) => (list, if no > 0 { format!(" {} senza sito o senza password.", pages::plural(no, "riga lasciata", "righe lasciate")) } else { String::new() }, Some(path)),
+                None => return self.tell(id, "Questo file non ha le colonne dell'indirizzo e della password. Usa quello esportato dall'altro browser."),
+            }
+        } else {
+            let found = if old { self.old_passwords() } else if browsers::ALL.contains(&name) { browsers::read(name) } else { return };
+            match found {
+                Some(f) if f.logins.is_empty() && f.locked == 0 => return self.tell(id, &format!("In {name} non ci sono password salvate.")),
+                Some(f) if !f.logins.is_empty() => (f.logins, if f.locked > 0 { format!(" {} da {name}: per quelle usa il CSV.", pages::plural(f.locked, "è protetta", "sono protette")) } else { String::new() }, None),
+                _ => return self.answer(id, serde_json::json!({ "guide": name })),
+            }
+        };
+        let total = list.len();
+        let Some((added, known, other)) = self.change_vault(|v| v.add(list)) else { return };
+        let mut said = format!("{} su {total}.", pages::plural(added, "password importata", "password importate"));
+        if known > 0 {
+            said += &format!(" {}.", pages::plural(known, "c'era già", "c'erano già"));
+        }
+        if !other.is_empty() {
+            let n = other.len();
+            if self.sure(&format!("{} da quella che hai già in Hasty per lo stesso sito e lo stesso utente.\n\nSostituire quelle di Hasty con quelle importate?", pages::plural(n, "password importata è diversa", "password importate sono diverse"))) {
+                self.change_vault(|v| v.replace(other));
+                said += &format!(" {}.", pages::plural(n, "sostituita", "sostituite"));
+            } else {
+                said += &format!(" {} com'era.", pages::plural(n, "lasciata", "lasciate"));
+            }
+        }
+        if let Some(path) = file.filter(|_| total > 0) {
+            if self.sure("Eliminare il file CSV?\n\nLe password lì dentro sono scritte in chiaro: chiunque lo apra le legge. In Hasty sono già al sicuro. Il file non passa dal Cestino.") {
+                said += if std::fs::remove_file(&path).is_ok() { " File eliminato." } else { " Il file non si elimina: fallo tu." };
+            } else {
+                said += " Il file con le password in chiaro è ancora lì.";
+            }
+        }
+        self.answer(id, serde_json::json!({ "imported": said + &more, "from": name }));
+    }
+
+    fn answer(&self, id: u32, what: serde_json::Value) {
+        if let Some(v) = self.tab(id, |t| t.engine.as_ref().map(|e| e.1.clone())).and_then(|v| v.0) {
+            engine::answer(&v, &what);
+        }
+    }
+
+    /// The buttons of the passwords' page. A login is called by its site and its user's name.
+    fn on_vault(&self, id: u32, what: &str, v: &str) {
+        if self.args.private {
+            return;
+        }
+        let called = |s: &str| s.split_once('\n').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
+        match what {
+            "pw-open" => {
+                let (site, user) = called(v);
+                let Ok(all) = Vault::load(&self.store) else { return };
+                if let Some(i) = all.at(&site, &user) {
+                    let l = &all.logins[i];
+                    self.answer(id, serde_json::json!({ "open": { "key": v, "site": l.site, "user": l.user, "pass": l.pass } }));
+                }
+            }
+            "pw-save" => {
+                let Ok(m) = serde_json::from_str::<serde_json::Value>(v) else { return };
+                let get = |k: &str| m[k].as_str().unwrap_or("").trim_matches(['\r', '\n']).to_string();
+                let (was, text, user, pass) = (called(m["key"].as_str().unwrap_or("")), get("site"), get("user"), get("pass"));
+                let Some(site) = vault::site(&text).or_else(|| vault::site(&format!("https://{}", text.trim())).filter(|s| !text.contains("://") && s.contains('.'))) else {
+                    return self.answer(id, serde_json::json!({ "wrong": "Qui non riconosco un sito. Scrivilo così: esempio.it" }));
+                };
+                if pass.is_empty() || pass.len() > vault::LONGEST || user.len() > vault::LONGEST {
+                    return self.answer(id, serde_json::json!({ "wrong": "Scrivi la password." }));
+                }
+                let new = Login { site, user, pass, at: store::now() };
+                let key = format!("{}\n{}", new.site, new.user);
+                let name = rules::pretty(&new.site).to_string();
+                let user = new.user.clone();
+                let done = self.change_vault(|v| {
+                    let (old, there) = (v.at(&was.0, &was.1).filter(|_| !was.0.is_empty()), v.at(&new.site, &new.user));
+                    if there.is_some() && there != old {
+                        return false;
+                    }
+                    match old {
+                        Some(i) => v.logins[i] = new,
+                        None => v.logins.push(new),
+                    }
+                    true
+                });
+                match done {
+                    Some(true) => self.answer(id, serde_json::json!({ "saved": { "key": key, "name": name, "user": user } })),
+                    Some(false) => self.answer(id, serde_json::json!({ "wrong": "Per questo sito e questo utente c'è già una password: modifica quella." })),
+                    None => {}
+                }
+            }
+            "pw-delete" => {
+                let (site, user) = called(v);
+                if self.change_vault(|v| v.at(&site, &user).map(|i| v.logins.remove(i))).is_some() {
+                    self.answer(id, serde_json::json!({ "gone": v }));
+                }
+            }
+            "pw-ask" => {
+                self.change_vault(|all| all.never.retain(|s| s != v));
+                self.with(|v| unsafe { v.Reload() });
+            }
+            "pw-reset" if Vault::load(&self.store).is_err() => {
+                self.keep(Vault::set_aside(&self.store));
+                self.with(|v| unsafe { v.Reload() });
+            }
+            _ => {}
+        }
+    }
+
+    fn ask_file(&self, save: bool, kind: PCWSTR, spec: PCWSTR, ending: PCWSTR) -> Option<PathBuf> {
         unsafe {
             let d: IFileDialog = CoCreateInstance(if save { &FileSaveDialog } else { &FileOpenDialog }, None, CLSCTX_INPROC_SERVER).ok()?;
-            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Preferiti (HTML)"), pszSpec: w!("*.html;*.htm") }]).ok()?;
-            d.SetDefaultExtension(w!("html")).ok()?;
+            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: kind, pszSpec: spec }]).ok()?;
+            d.SetDefaultExtension(ending).ok()?;
             if save {
                 d.SetFileName(w!("preferiti.html")).ok()?;
             }
@@ -2368,6 +2646,9 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     Some(Later::EngineGone(life)) => if life == a.life.get() { a.engine_gone() },
                     Some(Later::PageGone(id, life)) => if life == a.life.get() { a.page_gone(id) },
                     Some(Later::Import) => a.import(),
+                    Some(Later::Pick(id, place, from)) => a.pick_login(id, place, &from),
+                    Some(Later::Offer) => a.offer_password(),
+                    Some(Later::Passwords(name)) => a.import_passwords(&name),
                     Some(Later::Export) => a.export(),
                     Some(Later::Open(words)) => a.open_links(&words),
                     Some(Later::Browser(on)) => a.browser(on),

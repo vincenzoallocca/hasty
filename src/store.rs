@@ -18,7 +18,10 @@ pub struct Settings {
     pub block_ads: bool,
     /// The engine's own tracking prevention: 0 off, 1 basic, 2 balanced, 3 strict.
     pub tracking: i32,
-    pub passwords: bool,
+    /// Offer to keep the passwords typed in the sites.
+    pub save_passwords: bool,
+    /// The page that brings passwords from other browsers has had its chance.
+    pub import_seen: bool,
     pub history: bool,
     /// 0 follows Windows, 1 light, 2 dark: the engine's own numbers.
     pub look: i32,
@@ -36,7 +39,8 @@ impl Default for Settings {
             restore: true,
             block_ads: true,
             tracking: 2,
-            passwords: false,
+            save_passwords: true,
+            import_seen: false,
             history: true,
             look: 0,
             allow: Vec::new(),

@@ -183,7 +183,7 @@ pub fn welcome(s: &Settings, found: &[Offer]) -> (String, String) {
     };
     b += &engines(s);
     // The button in evidence is the next thing to do.
-    b += &format!("<div class=\"acts\"><button{} data-a=\"welcome-done\">Inizia a navigare</button><a href=\"hasty://aiuto/\">Aiuto e scorciatoie</a></div>", if buttons.is_empty() { " class=\"main\"" } else { "" });
+    b += &format!("<div class=\"acts\"><button{} data-a=\"welcome-done\">Inizia a navigare</button><a href=\"hasty://aiuto/\">Aiuto e scorciatoie</a></div>", "");
     b += "<h2>Che cosa cambia rispetto a prima</h2><p><b>Il numero nella barra</b> è la memoria che il browser sta usando. Un clic mostra da dove viene.</p><p><b>Le schede che non guardi</b> si fermano da sole e si ricaricano quando ci torni.</p><p><b>La pubblicità</b> delle grandi reti è bloccata. Se un sito non va, lo escludi dalle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p>";
     wrap("benvenuto", "Benvenuto", &b)
 }

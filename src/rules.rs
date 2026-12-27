@@ -134,7 +134,7 @@ pub enum Cmd {
     NewTab, CloseTab, ReopenTab, NextTab, PrevTab, GoTab(usize), LastTab,
     NewWindow, PrivateWindow, Address, Back, Forward, Reload, HardReload, Stop,
     Star, History, Bookmarks, Downloads, Settings, Memory, FullScreen, DevTools,
-    SleepOthers, Mute, Quit, Print, Find, TabList, Menu, Help,
+    SleepOthers, Mute, Quit, Print, Find, TabList, Menu, Help, Passwords,
     /// 1 larger, -1 smaller, 0 as the site made it.
     Zoom(i8),
     /// From the page to the tabs, to the bar, and round again; true goes the other way.

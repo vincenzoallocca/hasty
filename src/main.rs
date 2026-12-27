@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod browsers;
 mod defaults;
 mod engine;
 mod pages;
@@ -8,6 +9,7 @@ mod paint;
 mod rules;
 mod shield;
 mod store;
+mod vault;
 
 use windows::{
     core::{w, HSTRING, PCWSTR},
