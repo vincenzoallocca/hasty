@@ -44,12 +44,14 @@ const parts = {
     if (!await fetch('https://www.google.com/complete/search?client=firefox&q=meteo').then(r => r.ok, () => false)) return console.log('--   the engine\'s offers not tried: no network');
     b.fresh('offers-rete'); keep(true); await b.start([`${base}/a`]); await b.tabsAre('*a');
     await b.letters('meteo nap'); const got = await list(l => l.length > 2, 6000); check('the engine offers how to go on', got?.some(l => l.startsWith('meteo napoli')), await b.offered());
+    const theirs = (await fetch('https://www.google.com/complete/search?client=firefox&ie=utf-8&oe=utf-8&q=meteo%20nap').then(r => r.json()))[1].slice(0, 8);
+    check('…in the engine\'s order', got?.filter(l => theirs.includes(l)).join() === theirs.filter(l => got.includes(l)).join(), [got, theirs]);
     check('…and what was typed is untouched', await b.bar() === 'meteo nap', await b.bar());
     await b.letters('zuppa'); check('what is known here comes first', (await list(l => l.length > 2, 6000))?.[0] === 'zuppa di zqxw', await b.offered());
     await b.letters('haste.it'); await wait(1500); check('an address asks nothing', !(await b.offered()).length, await b.offered());
-    await b.letters('meteo nap'); await list(l => l.length > 2, 6000); const e = await b.edit(); await b.key(0x28, 0, e); await wait(600); const first = await b.bar(), lines = await b.offered();
-    check('the arrow takes the first line and the list stays', first === lines[0] && lines.length > 2, [first, lines]);
-    await b.key(0x1b, 0, e); await b.stop();
+    await b.letters('meteo nap'); await list(l => l.length > 2, 6000); const e = await b.edit(); await b.key(0x28, 0, e); await wait(600);
+    check('the arrow takes the engine\'s first and the list stays', await b.bar() === theirs[0] && await b.top('Auto-Suggest Dropdown') !== '0', [await b.bar(), theirs[0]]);
+    await b.key(0x1b, 0, e); check('Esc leaves the page\'s address', await until(async () => (await b.bar()).endsWith('/a'), 3000), await b.bar()); await b.stop();
     b.fresh('offers-privata'); keep(true); await b.start(['--private', `${base}/a`]); await b.tabsAre('*a');
     await b.letters('meteo nap'); await wait(1500); check('a private window asks nothing', !(await b.offered()).length, await b.offered()); await b.stop();
   },

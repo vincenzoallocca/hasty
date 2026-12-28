@@ -478,7 +478,8 @@ pub fn behind() -> bool {
 /// The line picked in the address bar's list, if any.
 pub fn chosen(list: &windows::Win32::UI::Shell::IAutoCompleteDropDown) -> String {
     let mut flags = 0;
-    text(|p| unsafe { list.GetDropDownStatus(&mut flags, p) })
+    let line = text(|p| unsafe { list.GetDropDownStatus(&mut flags, p) });
+    line.trim_start_matches(|c| crate::app::placed(c as u32 as u16)).to_string()
 }
 
 /// Whether the address bar's list is open.

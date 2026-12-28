@@ -2118,6 +2118,7 @@ impl App {
         if self.editing.get() {
             return;
         }
+        self.stop_asking();
         let url = self.shown();
         let _ = unsafe { SetWindowTextW(self.edit, &HSTRING::from(rules::pretty(&url))) };
         self.redraw();
@@ -2462,6 +2463,14 @@ fn private_bytes(pid: Option<u32>) -> u64 {
     }
 }
 
+/// Windows sorts its list by name. Each line begins with a sign for its place, from a part of
+/// Unicode nobody uses, which goes before anyone sees, hears or enters the line.
+const PLACE: u16 = 0xe000;
+
+pub fn placed(c: u16) -> bool {
+    (PLACE..PLACE + 8).contains(&c)
+}
+
 /// Past addresses for Windows' own completion list, which reads them from another thread.
 #[implement(IEnumString)]
 struct Words { all: Arc<Mutex<Vec<String>>>, at: Mutex<usize> }
@@ -2472,7 +2481,7 @@ impl IEnumString_Impl for Words_Impl {
         let mut n = 0;
         while n < count {
             let Some(word) = all.get(*at) else { break };
-            let word = wide(word);
+            let word: Vec<u16> = [PLACE + *at as u16].into_iter().chain(wide(word)).collect();
             unsafe {
                 let copy = CoTaskMemAlloc(word.len() * 2) as *mut u16;
                 if copy.is_null() {
@@ -2505,6 +2514,21 @@ impl IEnumString_Impl for Words_Impl {
 /// A line of the list under the address bar.
 extern "system" fn suggested(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     unsafe {
+        if m == WM_NOTIFY && (*(l.0 as *const NMHDR)).code == LVN_GETDISPINFOW {
+            let room = (*(l.0 as *const NMLVDISPINFOW)).item.pszText.0;
+            let done = DefSubclassProc(h, m, w, l);
+            let item = &mut (*(l.0 as *mut NMLVDISPINFOW)).item;
+            let text = item.pszText.0;
+            if item.mask.0 & LVIF_TEXT.0 != 0 && !text.is_null() && placed(*text) {
+                if text == room {
+                    // Still inside the room given: the end moves with the words.
+                    text.copy_from(text.add(1), item.pszText.len());
+                } else {
+                    item.pszText.0 = text.add(1);
+                }
+            }
+            return done;
+        }
         if m != WM_DRAWITEM {
             return DefSubclassProc(h, m, w, l);
         }
@@ -2549,6 +2573,8 @@ extern "system" fn address(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: u
                 app().hint();
                 return done;
             }
+            // A line picked from the list, without the sign of its place.
+            WM_SETTEXT if l.0 != 0 && placed(*(l.0 as *const u16)) => return DefSubclassProc(h, m, w, LPARAM(l.0 + 2)),
             // The beep of a single-line field.
             WM_CHAR | WM_SYSCHAR if w.0 == 13 || w.0 == 27 => return LRESULT(0),
             WM_CONTEXTMENU => {
@@ -2744,7 +2770,6 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                         }
                         a.suggest();
                     } else if code == EN_KILLFOCUS && !a.away.get() && a.editing.replace(false) {
-                        a.stop_asking();
                         a.show_address();
                     }
                 } else if let Some((cmd, name)) = MENU.get(id.wrapping_sub(MENU_ID)) {

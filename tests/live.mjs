@@ -72,8 +72,13 @@ export class Browser {
     await this.key('L', 1); const e = await this.edit(); await this.ps(`[void][H]::SendMessage([IntPtr]${e},0xC,[IntPtr]::Zero,'')`);
     for (const c of text) { await this.post(0x102, c.charCodeAt(0), 1, e); await wait(40); }
   }
-  /// The lines of that list, while it is open.
-  async offered() { const w = await this.top('Auto-Suggest Dropdown'); return w === '0' ? [] : (await this.ps(`Kind ${w} ListItem | % { $_.Current.Name }`)).split('\n').filter(Boolean); }
+  /// The lines of that list, while it is open: the down arrow goes through them and comes back to what was typed.
+  async offered() {
+    if (await this.top('Auto-Suggest Dropdown') === '0') return [];
+    const typed = await this.bar(), e = await this.edit(), lines = [];
+    while (lines.length < 9) { await this.post(0x100, 0x28, 1, e); await wait(60); const l = await this.bar(); if (l === typed) break; lines.push(l); }
+    return lines;
+  }
   /// The tabs as a screen reader hears them; the open one has a star before its name.
   async tabs() { return (await this.ps(`Kind ${this.h} TabItem | % { $(if ($_.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) { '*' } else { '' }) + $_.Current.Name }`)).split('\n').filter(Boolean); }
   tabsAre(want, ms = 8000) { return until(async () => (await this.tabs()).join('|') === want, ms); }
