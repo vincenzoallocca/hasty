@@ -2,7 +2,7 @@
 // its window, driven by messages and UI Automation. The real keyboard and mouse are never touched.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -32,6 +32,10 @@ export class Browser {
     // A profile already in use is offered other browsers' passwords once: only the check for that wants to see it.
     const profile = join(data, 'profili/Principale'), settings = join(profile, 'impostazioni.json');
     try { mkdirSync(profile, { recursive: true }); if (!existsSync(settings)) writeFileSync(settings, '{"import_seen":true}'); } catch {} // some checks use a folder that cannot be written
+    // The blocker's lists are the same for all: once downloaded, every new profile of this run finds them.
+    const lists = join(data, 'filtri'), kept = join(this.root, 'filtri-gia-scaricati');
+    try { if (!existsSync(kept) && existsSync(join(this.lists ?? '', 'blocco.dat'))) cpSync(this.lists, kept, { recursive: true }); if (!existsSync(lists) && existsSync(kept)) cpSync(kept, lists, { recursive: true, preserveTimestamps: true }); } catch {}
+    this.lists = lists;
     this.app = spawn(this.exe, [`--data=${data}`, ...args], { env: { ...process.env, LOCALAPPDATA: join(this.root, 'altri'), APPDATA: join(this.root, 'altri'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${this.port} ${flags}` } });
     this.h = Number(await until(async () => { const h = await this.top('Hasty'); return h !== '0' && h; }));
   }

@@ -1,7 +1,7 @@
 //! The only file that talks to the web engine (WebView2). The rest of the browser sees tabs
 //! by number and the few functions here, so another engine means another version of this file.
 
-use crate::app::app;
+use crate::{app::app, shield::Verdict};
 use std::path::Path;
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
@@ -145,11 +145,14 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             }
             Ok(())
         })), &mut t)?;
-        view.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        view.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |v, args| {
             let (mut trip, mut kind) = (0, COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT);
             if let Some(a) = args {
                 a.NavigationId(&mut trip)?;
                 a.cast::<ICoreWebView2NavigationStartingEventArgs3>()?.NavigationKind(&mut kind)?;
+                if let Some(v) = v {
+                    app().on_dress(id, &v, &text(|p| a.Uri(p)), true);
+                }
             }
             app().on_leaving(id, trip, kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT);
             Ok(())
@@ -178,7 +181,9 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
         })), &mut t)?;
         view.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
             if let Some(args) = args {
-                if flag(|b| args.IsUserInitiated(b)) {
+                if app().verdict(id, &text(|p| args.Uri(p)), "", "popup") != Verdict::Pass {
+                    args.SetHandled(true)?;
+                } else if flag(|b| args.IsUserInitiated(b)) {
                     app().open_from_page(id, Opener(args.clone(), args.GetDeferral()?));
                 } else {
                     // A window nobody clicked for.
@@ -246,20 +251,18 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             }
             Ok(())
         })), &mut t)?;
-        view.add_FrameNavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, args| {
-            if let Some(a) = args {
-                if app().blocks(id, &text(|p| a.Uri(p))) {
+        view.add_FrameNavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |v, args| {
+            if let (Some(v), Some(a)) = (v, args) {
+                let url = text(|p| a.Uri(p));
+                if app().verdict(id, &url, "", "subdocument") == Verdict::Pass {
+                    app().on_dress(id, &v, &url, false);
+                } else {
                     a.SetCancel(true)?;
                 }
             }
             Ok(())
         })), &mut t)?;
         view.AddWebResourceRequestedFilter(w!("hasty://*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)?;
-        if let Ok(v) = view.cast::<ICoreWebView2_22>() {
-            for f in crate::shield::filters() {
-                v.AddWebResourceRequestedFilterWithRequestSourceKinds(&HSTRING::from(f), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?;
-            }
-        }
         view.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |v, args| {
             if let (Some(a), Some(env)) = (args, app().env()) {
                 let url = text(|p| a.Request().and_then(|r| r.Uri(p)));
@@ -280,8 +283,18 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
                 a.ResourceContext(&mut what)?;
                 // Sponsored links pass through these hosts: a page somebody opened is let through.
                 // Frames say DOCUMENT too; they are refused as they start (FrameNavigationStarting).
-                if what != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && app().blocks(id, &url) {
-                    a.SetResponse(&env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?)?;
+                if what != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                    let kind = WATCHED.iter().find(|k| k.0 == what).map_or("other", |k| k.1);
+                    // A frame's own requests count as its own, not as the page's.
+                    let from = text(|p| a.Request().and_then(|r| r.Headers()).and_then(|h| h.GetHeader(w!("Referer"), p)));
+                    match app().verdict(id, &url, &from, kind) {
+                        Verdict::Pass => {}
+                        Verdict::Refuse => a.SetResponse(&env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?)?,
+                        Verdict::Instead(kind, body) => {
+                            let body = SHCreateMemStream(Some(&body));
+                            a.SetResponse(&env.CreateWebResourceResponse(body.as_ref(), 200, w!("OK"), &HSTRING::from(format!("Content-Type: {kind}\r\nAccess-Control-Allow-Origin: *")))?)?
+                        }
+                    }
                 }
             }
             Ok(())
@@ -458,6 +471,59 @@ fn serve(env: &Env, args: &ICoreWebView2WebResourceRequestedEventArgs, url: &str
     }
 }
 
+/// What the blocker looks at. Style sheets and fonts are left to the engine: they are many, they hold
+/// the page up, and they are hardly ever ads.
+const WATCHED: [(COREWEBVIEW2_WEB_RESOURCE_CONTEXT, &str); 9] = [
+    (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, "script"), (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, "image"),
+    (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, "xmlhttprequest"), (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, "xmlhttprequest"),
+    (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, "media"), (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING, "ping"),
+    (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE, "xmlhttprequest"), (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT, "other"),
+    (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_OTHER, "other"),
+];
+
+/// Starts or stops hearing of each request of a page. Off, not one comes here.
+pub fn guard(view: &View, on: bool) -> Result<()> {
+    unsafe {
+        let v = view.cast::<ICoreWebView2_22>()?;
+        for (what, _) in WATCHED {
+            if on {
+                v.AddWebResourceRequestedFilterWithRequestSourceKinds(w!("http*"), what, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?;
+            } else {
+                v.RemoveWebResourceRequestedFilterWithRequestSourceKinds(w!("http*"), what, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Gives the pages to come a script; `App::on_dressed` hears the name it goes by.
+pub fn wear(id: u32, view: &View, dress: std::rc::Rc<crate::shield::Dress>) -> Result<()> {
+    let (v, js) = (view.clone(), HSTRING::from(&dress.script));
+    unsafe {
+        view.AddScriptToExecuteOnDocumentCreated(&js, &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |done, name| {
+            if done.is_ok() {
+                app().on_dressed(id, &v, &dress, name);
+            }
+            Ok(())
+        })))
+    }
+}
+
+pub fn undress(view: &View, name: &str) {
+    let _ = unsafe { view.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(name)) };
+}
+
+/// An answer for the page or the frame that asked.
+pub fn reply(place: &Place, what: &serde_json::Value) {
+    let what = HSTRING::from(what.to_string());
+    let _ = unsafe {
+        match place {
+            Place::Page(v) => v.PostWebMessageAsJson(&what),
+            Place::Frame(f) => f.cast::<ICoreWebView2Frame2>().and_then(|f| f.PostWebMessageAsJson(&what)),
+        }
+    };
+}
+
 /// Opens the engine's search box over the page.
 pub fn find(env: &Env, view: &View) -> Result<()> {
     unsafe {
@@ -613,8 +679,9 @@ pub fn still_asks(view: &View, then: impl FnOnce(bool) + 'static) -> Result<()> 
     ask(view, concat!("(()=>{", fields!(), "return find().all.length>0})()"), move |yes| then(yes != false))
 }
 
-/// What a page says through the two scripts. Any page can say the same by itself: the first two only
-/// keep its tab, and the others only ever get it a login of the site it is on, `from`.
+/// What a page says through the scripts. Any page can say the same by itself: the first two only
+/// keep its tab, "nomi" only tells it which rules concern it, and the others only ever get it a login
+/// of the site it is on, `from`.
 fn heard(id: u32, what: &str, from: &str, place: Place) {
     match what {
         "hasty:scritto" => return app().on_wrote(id),
@@ -623,7 +690,9 @@ fn heard(id: u32, what: &str, from: &str, place: Place) {
         "hasty:entrato" => return app().on_entered(id),
         _ => {}
     }
-    if let Some(user) = what.strip_prefix("hasty:utente ") {
+    if let Some(names) = what.strip_prefix("hasty:nomi ") {
+        app().on_names(id, &place, from, names);
+    } else if let Some(user) = what.strip_prefix("hasty:utente ") {
         app().on_user(id, from, user);
     } else if let Some((asks, said)) = what.strip_prefix("hasty:chiede ").map(|s| (true, s)).or(what.strip_prefix("hasty:accede ").map(|s| (false, s))) {
         let Ok(m) = serde_json::from_str::<serde_json::Value>(said) else { return };

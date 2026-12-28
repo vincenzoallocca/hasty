@@ -12,16 +12,17 @@ use crate::{
     pages,
     paint::{self, px, Fonts, Hit, Icon, Layout, Look, TabLook, Theme},
     rules::{self, Cmd, Rest, Trail},
-    shield,
+    shield::{self, Dress, Verdict},
     store::{self, Page, Session, Settings, Store},
     vault::{self, Login, Vault},
     Args,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     hash::{DefaultHasher, Hasher},
     path::PathBuf,
+    rc::Rc,
     sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -51,6 +52,8 @@ pub enum Later { Do(Cmd), Close(u32), Leave, Notify(u32, engine::Question), Engi
 const WM_LATER: u32 = WM_APP + 1;
 /// The screen is ready for the next step of what moves.
 const WM_FRAME: u32 = WM_APP + 2;
+/// The blocker's lists are here.
+const WM_LISTS: u32 = WM_APP + 4;
 /// The search engine has answered.
 const WM_OFFERS: u32 = WM_APP + 3;
 const SAVE: usize = 1;
@@ -106,6 +109,12 @@ struct Tab {
     hidden: Option<Instant>,
     /// When its page fell, for `rules::again`.
     falls: Vec<u64>,
+    /// Its page area tells the blocker of each request.
+    guarded: bool,
+    /// Requests refused since the page began.
+    refused: u32,
+    /// The scripts its pages are given, and the engine's names for them once it has said them.
+    dressed: Vec<(Rc<Dress>, Option<String>)>,
 }
 
 impl Tab {
@@ -225,6 +234,12 @@ pub struct App {
     sent: RefCell<Option<(u32, Login, Instant)>>,
     /// The name written on the first page of a login in two pages: tab, site, name.
     named: RefCell<(u32, String, String)>,
+    /// The blocker's lists; where its thread leaves them; when they were last looked for.
+    lists: RefCell<Option<shield::Lists>>,
+    slot: shield::Slot,
+    looked_for: Cell<Instant>,
+    /// What the last addresses are given, so that it is worked out once.
+    dresses: RefCell<HashMap<String, Rc<Dress>>>,
 }
 
 /// The menu, in order; an empty name is a line. The place in the list is the command's number.
@@ -352,7 +367,7 @@ pub fn run(args: Args) -> Result<()> {
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), placed: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), lists: Default::default(), slot: Default::default(), looked_for: Cell::new(Instant::now()), dresses: Default::default(), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
             known: Default::default(), words: Default::default(), drop: Default::default(), asker: Default::default(), answer: Default::default(), offers: Default::default(), looked: Default::default(), finished: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
         }));
@@ -407,6 +422,8 @@ pub fn run(args: Args) -> Result<()> {
             }
         }
         a.arrange();
+        // While the engine starts: they are ready before the first page is.
+        a.look_for_lists();
         let _ = ShowWindow(hwnd, how);
         a.select(active);
         a.weigh();
@@ -620,6 +637,8 @@ impl App {
             t.opening = false;
             engine::mute(&view, t.muted);
             let old = t.engine.replace((ctl.clone(), view.clone()));
+            t.guarded = false;
+            t.dressed.clear();
             // Typed while the tab was being made; a page's own window is already on its way.
             (t.pending.clone().or((!popup).then(|| t.page.url.clone())), old)
         }) else {
@@ -635,6 +654,7 @@ impl App {
         if engine::apply(&view, &settings).is_err() {
             self.notice("WebView2, la parte di Windows che mostra le pagine, è vecchia: alcune protezioni sono spente. Si aggiorna da sola: riavvia il PC con Internet attivo.");
         }
+        self.guard();
         if !popup {
             engine::ground(&ctl, self.theme.get().bar);
         }
@@ -687,7 +707,7 @@ impl App {
 
     pub fn on_leaving(&self, id: u32, trip: u64, new_page: bool) {
         self.tab(id, |t| {
-            (t.progress, t.trip, t.new_page) = (1, trip, new_page);
+            (t.progress, t.trip, t.new_page, t.refused) = (1, trip, new_page, 0);
             (t.asleep, t.typed) = (false, false);
             // The engine brings back what was written there.
             t.wrote |= !new_page && t.ever_wrote;
@@ -1296,6 +1316,7 @@ impl App {
             Cmd::Stop => self.with(|v| unsafe { v.Stop() }),
             Cmd::HardReload => if let Some(v) = self.view() { engine::hard_reload(&v) },
             Cmd::Star => self.star(),
+            Cmd::Shield => self.shield_menu(),
             Cmd::History => self.own("cronologia"),
             Cmd::Bookmarks => self.own("preferiti"),
             Cmd::Passwords => self.own("password"),
@@ -1584,10 +1605,152 @@ impl App {
         *self.start.borrow_mut() = list;
     }
 
-    /// Whether a request made by tab `id` is refused. Opening an ad network's own site still works.
-    pub fn blocks(&self, id: u32, url: &str) -> bool {
+    // ---- The blocker ----
+
+    /// Whether the blocker works for the page at `url`.
+    fn guards(&self, url: &str) -> bool {
         let s = self.settings.borrow();
-        s.block_ads && shield::blocks(url) && self.tab(id, |t| !shield::blocks(&t.page.url) && !rules::among(&t.page.url, &s.allow)).is_some_and(|r| r.0)
+        s.block_ads && !rules::among(url, &s.allow)
+    }
+
+    /// What becomes of a request made by tab `id`, from a frame at `from` when that is known.
+    pub fn verdict(&self, id: u32, url: &str, from: &str, kind: &str) -> Verdict {
+        let Some((page, _)) = self.tab(id, |t| t.page.url.clone()) else { return Verdict::Pass };
+        if !self.guards(&page) {
+            return Verdict::Pass;
+        }
+        let said = shield::check(self.lists.borrow().as_ref(), url, if from.starts_with("http") { from } else { &page }, kind);
+        if said != Verdict::Pass {
+            if let Some((_, true)) = self.tab(id, |t| t.refused += 1) {
+                self.redraw();
+            }
+        }
+        said
+    }
+
+    fn look_for_lists(&self) {
+        if self.settings.borrow().block_ads {
+            self.looked_for.set(Instant::now());
+            // Beside `profili`: every profile reads the same.
+            shield::start(self.store.dir.join("../../filtri"), self.lists.borrow().is_some(), self.hwnd, WM_LISTS, self.slot.clone());
+        }
+    }
+
+    fn take_lists(&self) {
+        let new = self.slot.lock().unwrap().take();
+        if new.is_some() && self.settings.borrow().block_ads {
+            *self.lists.borrow_mut() = new;
+            self.dresses.borrow_mut().clear();
+        }
+    }
+
+    /// Brings every page area in line with the setting.
+    fn guard(&self) {
+        let on = self.settings.borrow().block_ads;
+        let late: Vec<View> = self.tabs.borrow_mut().iter_mut().filter(|t| t.guarded != on && t.engine.is_some()).filter_map(|t| {
+            t.guarded = on;
+            t.engine.as_ref().map(|e| e.1.clone())
+        }).collect();
+        for v in late {
+            let _ = engine::guard(&v, on);
+        }
+    }
+
+    fn outfit(&self, url: &str) -> Option<Rc<Dress>> {
+        let key = url.split(['?', '#']).next().unwrap_or(url);
+        if let Some(d) = self.dresses.borrow().get(key) {
+            return Some(d.clone());
+        }
+        let d = Rc::new(shield::dress(self.lists.borrow().as_ref()?, url));
+        let mut all = self.dresses.borrow_mut();
+        if all.len() >= 32 {
+            all.clear();
+        }
+        all.insert(key.into(), d.clone());
+        Some(d)
+    }
+
+    /// A page (`top`) or a frame is about to begin at `url`: it gets the scripts of its site, and
+    /// the ones of the page before are taken away.
+    pub fn on_dress(&self, id: u32, view: &View, url: &str, top: bool) {
+        let page = if top { url.to_string() } else { self.tab(id, |t| t.page.url.clone()).map_or(String::new(), |r| r.0) };
+        let new = (url.starts_with("http") && self.guards(&page)).then(|| self.outfit(url)).flatten();
+        let mut old = Vec::new();
+        let mut wears = false;
+        self.tab(id, |t| t.dressed.retain(|(d, name)| {
+            let same = new.as_ref().is_some_and(|n| n.script == d.script);
+            wears |= same;
+            let stays = same || !top && new.as_ref().is_none_or(|n| n.host != d.host);
+            if !stays {
+                old.extend(name.clone());
+            }
+            stays
+        }));
+        for name in old {
+            engine::undress(view, &name);
+        }
+        if let Some(d) = new.filter(|_| !wears) {
+            self.tab(id, |t| t.dressed.push((d.clone(), None)));
+            let _ = engine::wear(id, view, d);
+        }
+    }
+
+    pub fn on_dressed(&self, id: u32, view: &View, dress: &Rc<Dress>, name: String) {
+        let kept = self.tab(id, |t| t.dressed.iter_mut().find(|(d, _)| Rc::ptr_eq(d, dress)).map(|d| d.1 = Some(name.clone())).is_some());
+        // Another page came before the engine answered.
+        if !kept.is_some_and(|k| k.0) {
+            engine::undress(view, &name);
+        }
+    }
+
+    /// A page asks what to hide: the names of classes and of ids seen in it, then the frames and
+    /// the pictures that stayed empty, as [kind, as written, address].
+    pub fn on_names(&self, id: u32, place: &engine::Place, from: &str, said: &str) {
+        type Asked = (Vec<String>, Vec<String>, Vec<(String, String, String)>);
+        let Ok((classes, ids, places)) = serde_json::from_str::<Asked>(said) else { return };
+        let page = self.tab(id, |t| t.page.url.clone()).map_or(String::new(), |r| r.0);
+        if !self.guards(&page) {
+            return;
+        }
+        let Some(dress) = self.outfit(from) else { return };
+        let lists = self.lists.borrow();
+        let Some(all) = lists.as_ref() else { return };
+        let hide = shield::hides(all, &dress, &classes, &ids);
+        let empty: Vec<_> = places.iter().filter(|(kind, _, url)| shield::check(Some(all), url, from, if kind == "img" { "image" } else { "subdocument" }) != Verdict::Pass).map(|(kind, raw, _)| (kind, raw)).collect();
+        if !hide.is_empty() || !empty.is_empty() {
+            engine::reply(place, &serde_json::json!({ "hasty": hide, "places": empty }));
+        }
+    }
+
+    /// Off and on again, for this site or for all of them; the page is loaded again to show it.
+    fn shield_menu(&self) {
+        let url = self.url();
+        let site = rules::host(&url).trim_start_matches("www.").to_string();
+        let web = url.starts_with("http") && !site.is_empty();
+        let (on, here) = (self.settings.borrow().block_ads, self.guards(&url));
+        let refused = self.tab(self.current(), |t| t.refused).map_or(0, |r| r.0);
+        let names = [
+            (if on && here { format!("Richieste fermate in questa pagina: {refused}") } else { "Qui il blocco è spento".into() }, false),
+            (String::new(), false),
+            (if here || !on { format!("Spegni su {}", if web { &site } else { "questo sito" }) } else { format!("Riaccendi su {site}") }, on && web),
+            (if on { "Spegni su tutti i siti" } else { "Accendi il blocco della pubblicità" }.into(), true),
+        ];
+        let at = self.layout.borrow().rect(Hit::Shield).unwrap_or_default();
+        let mut at = POINT { x: at.x, y: at.y + at.h };
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut at) };
+        let done = match self.popup(&names, None, at) {
+            Some(2) => {
+                let mut allow = self.settings.borrow().allow.clone();
+                if here { allow.push(site) } else { allow.retain(|s| !rules::among(&url, std::slice::from_ref(s))) }
+                self.set("allow", &allow.join(","))
+            }
+            Some(3) => self.set("block_ads", if on { "false" } else { "true" }),
+            _ => None,
+        };
+        self.redraw();
+        if done.is_some() && web {
+            self.run(Cmd::Reload);
+        }
     }
 
     pub fn own_page(&self, url: &str) -> (String, String) {
@@ -1739,6 +1902,16 @@ impl App {
         }
         if key == "look" {
             self.dress();
+        }
+        if key == "block_ads" {
+            if !s.block_ads {
+                *self.lists.borrow_mut() = None;
+                self.dresses.borrow_mut().clear();
+            } else if self.lists.borrow().is_none() {
+                self.look_for_lists();
+            }
+            self.guard();
+            self.redraw();
         }
         saved.then(|| match key {
             _ if self.args.private => "Fatto. Vale finché questa finestra resta aperta.".into(),
@@ -2163,6 +2336,7 @@ impl App {
             back: t.back || !t.trail.past.is_empty(), forward: t.forward || !t.trail.next.is_empty(), progress: t.progress, url: t.pending.as_deref().unwrap_or(&t.page.url), pending: t.pending.is_some() || t.fresh || t.failed || t.engine.is_none(),
             warn: self.bad.borrow().contains(rules::host(&t.page.url)),
             zoom: self.zoom(&t.page.url),
+            refused: self.guards(&t.page.url).then_some(t.refused),
             starred: self.bookmarks.borrow().iter().any(|p| p.url == t.page.url),
             editing: self.editing.get(), memory: &self.memory.borrow(), notice: &self.said(),
             maximised: unsafe { IsZoomed(self.hwnd) }.as_bool(), focused: unsafe { GetActiveWindow() } == self.hwnd, private: self.args.private, start: start.as_deref(),
@@ -2221,6 +2395,7 @@ impl App {
                 self.run(if busy { Cmd::Stop } else { Cmd::Reload });
             }
             Hit::Star => self.run(Cmd::Star),
+            Hit::Shield => self.run(Cmd::Shield),
             Hit::Zoom => self.run(Cmd::Zoom(0)),
             Hit::Memory => self.run(Cmd::Memory),
             Hit::Menu => self.menu(),
@@ -2285,6 +2460,10 @@ impl App {
         self.sent.borrow_mut().take_if(|s| s.2.elapsed().as_secs() >= 60);
         self.rest_tabs(false);
         self.weigh();
+        // Every hour: they are downloaded again only after a day.
+        if self.looked_for.get().elapsed().as_secs() >= 3600 {
+            self.look_for_lists();
+        }
     }
 
     fn weigh(&self) {
@@ -2850,6 +3029,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 a.ask();
             }
             WM_OFFERS => a.take_offers(),
+            WM_LISTS => a.take_lists(),
             WM_FRAME => a.frame(),
             WM_LATER => {
                 let next = a.later.borrow_mut().pop_front();

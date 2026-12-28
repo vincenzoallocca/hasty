@@ -159,8 +159,8 @@ pub fn settings(s: &Settings, private: bool, registered: bool) -> (String, Strin
     b += "<h2>Riservatezza</h2>";
     b += &row("history", "Ricorda la cronologia", "Ti suggerisce le pagine già viste e le ricerche già fatte mentre scrivi nella barra. Se la spegni, quelle nuove non vengono annotate; quelle vecchie restano nella <a href=\"hasty://cronologia/\">Cronologia</a> finché non le cancelli.", check("history", s.history));
     b += &row("suggest", "Suggerimenti di ricerca", "Mentre scrivi nella barra, le parole vanno al motore di ricerca, che propone come completarle. Gli indirizzi completi non vengono inviati, e da una finestra privata non parte niente. Se la spegni restano le pagine e le ricerche già fatte.", check("suggest", s.suggest));
-    b += &row("block_ads", "Blocca pubblicità e tracciatori", "Rifiuta le richieste alle grandi reti pubblicitarie. Qualche annuncio passa lo stesso.", check("block_ads", s.block_ads));
-    b += &row("allow", "Siti senza blocco", "Se un sito non funziona bene, scrivilo qui e ricaricalo. Per più siti usa la virgola.",
+    b += &row("block_ads", "Blocca pubblicità e tracciatori", "Ferma annunci, tracciatori e finestre pubblicitarie, e toglie i riquadri vuoti. Le liste si aggiornano da sole una volta al giorno. Spento, non scarica e non controlla niente.", check("block_ads", s.block_ads));
+    b += &row("allow", "Siti senza blocco", "Se un sito non funziona bene, scrivilo qui e ricaricalo, oppure spegni il blocco dallo scudo nella barra. Per più siti usa la virgola.",
         format!("<input id=\"allow\" data-k=\"allow\" aria-describedby=\"allow-why\" placeholder=\"esempio.it\" spellcheck=\"false\" autocomplete=\"off\" value=\"{}\">", escape(&s.allow.join(", "))));
     b += &row("tracking", "Protezione dal tracciamento", "Limita chi ti segue da un sito all'altro. “Rigorosa” ferma di più, ma alcuni siti possono non funzionare.",
         choice("tracking", &s.tracking.to_string(), &[("Spenta", "0"), ("Di base", "1"), ("Bilanciata", "2"), ("Rigorosa", "3")]));
@@ -302,7 +302,7 @@ const KEYS: &[Keys] = &[
     ]),
     ("Salvare e ritrovare", &[
         ("Ctrl+D", "Aggiungi la pagina ai preferiti, o toglila", Some(Cmd::Star)), ("Ctrl+Maiusc+O", "Preferiti", Some(Cmd::Bookmarks)),
-        ("Ctrl+H", "Cronologia", Some(Cmd::History)), ("Ctrl+J", "File scaricati", Some(Cmd::Downloads)),
+        ("Ctrl+H", "Cronologia", Some(Cmd::History)), ("Ctrl+J", "File scaricati", Some(Cmd::Downloads)), ("Ctrl+Maiusc+B", "Spegni o riaccendi il blocco della pubblicità", Some(Cmd::Shield)),
     ]),
     ("Finestre e browser", &[
         ("F6", "Passa dalla pagina alle schede e poi alla barra", Some(Cmd::Area(false))), ("Maiusc+F6", "Lo stesso giro al contrario", Some(Cmd::Area(true))), ("F10", "Menu", Some(Cmd::Menu)),
@@ -315,7 +315,7 @@ const KEYS: &[Keys] = &[
 pub fn help() -> (String, String) {
     let mut b = String::from("<h2>Dove sono i file che scarico?</h2><p>Nella cartella Download di Windows. L'elenco si apre con <kbd>Ctrl+J</kbd>: da lì apri il file o la sua cartella.</p><div class=\"acts\"><button data-a=\"downloads\">Apri l'elenco</button></div>\
         <h2>Come risparmio memoria?</h2><p>Di solito non serve fare niente: le schede che non guardi si fermano dopo qualche minuto e più tardi liberano la memoria, prima se il PC è quasi pieno. Il tempo lo scegli nelle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p><p>Per fermarle subito, menu “…” e poi “Sospendi le altre schede”. Il numero nella barra dice quanta memoria usa il browser: un clic apre la pagina <a href=\"hasty://memoria/\">Memoria</a>, che la spiega. Chiudere le schede che non servono resta il modo più sicuro.</p>\
-        <h2>Che cosa viene bloccato, e come permetto un sito?</h2><p>Le richieste alle grandi reti di pubblicità e tracciamento, e le finestre che un sito apre senza un tuo clic. Se una pagina non funziona, scrivi il sito in “Siti senza blocco” nelle <a href=\"hasty://impostazioni/\">Impostazioni</a> e ricaricala. Le finestre senza clic restano chiuse per tutti.</p>\
+        <h2>Che cosa viene bloccato, e come permetto un sito?</h2><p>Annunci, tracciatori, finestre pubblicitarie e quelle che un sito apre senza un tuo clic. Lo scudo nella barra dice quante richieste ha fermato: premilo per spegnere il blocco su quel sito o ovunque. I siti esclusi sono nelle <a href=\"hasty://impostazioni/\">Impostazioni</a>. Le finestre senza clic restano chiuse per tutti. Qualche annuncio può passare, soprattutto quelli messi dentro i video.</p>\
         <h2>Che cosa fa una finestra privata?</h2><p>Si apre con <kbd>Ctrl+Maiusc+N</kbd> ed è rosso scuro. Quando la chiudi spariscono cronologia, cookie e dati dei siti; restano i file scaricati e i preferiti che aggiungi. Non ti nasconde ai siti, a chi gestisce la rete o al tuo operatore.</p>\
         <h2>Dove sono le mie password?</h2><p>Nella pagina <a href=\"hasty://password/\">Password</a>: lì le cerchi, le cambi, le elimini e le <a href=\"hasty://importa/\">importi da un altro browser</a>. Sono su questo PC, chiuse con il tuo account di Windows. Se per un sito ne hai più d'una, fai clic sul campo del nome per scegliere.</p>\
         <h2>Che cosa non fa ancora questo browser?</h2><p>Non ha estensioni, né un account che porti i preferiti su altri dispositivi. All'avvio riapre solo le schede della prima finestra, non quelle delle finestre aperte dopo.</p><h2>Scorciatoie</h2>");

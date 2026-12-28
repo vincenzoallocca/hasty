@@ -12,7 +12,7 @@ rules.rs   pure decisions: address or search, shortcuts, when a tab rests
 store.rs   settings, bookmarks, history, session on disk; reads other browsers' bookmarks
 vault.rs   the saved passwords, closed for this Windows account
 browsers.rs  reads the passwords of other browsers, when asked
-shield.rs  ad and tracker hosts
+shield.rs  the ad blocker: lists, what is refused, what each page is given (assets/*.js)
 defaults.rs  Hasty among the browsers of Windows, in the user's part of the registry
 pages.rs   hasty:// pages
 ```
@@ -61,6 +61,18 @@ A download goes on after its tab is unloaded: the browser process owns it.
 `engine::sleep` also keeps the scroll position and the journey (`rules::Trail`). When the tab is loaded again the page is taken back there as it grows, unless the user moves first, and Back and Forward go through `Trail` where the engine has nothing. Such a step uses `location.replace`, so the engine's own journey never holds the same page twice.
 
 `rules::rest` holds 4 and 5 and is tested. `--minute=2` makes a minute last two seconds, so that `tests/use.mjs` can watch it happen; no page and no link can carry an option.
+
+## The ad blocker
+
+`shield.rs` reads eight lists (EasyList, EasyPrivacy, EasyList Italy and five of uBlock Origin's) with Brave's `adblock` crate. A thread downloads them once a day, compiles them and keeps the result in `filtri/blocco.dat`, which the next start loads while the engine is starting. If one list does not come, the old set stays. Until the first set is there, `HOSTS` refuses the largest networks.
+
+1. **Requests.** `engine::guard` asks to hear of every script, picture, film and data request, not of style sheets and fonts. The engine waits for the answer, so `App::verdict` only looks: no disk, no network. A refused file that a site would break without is replaced by one of `assets/stubs.js`. Frames are refused as they start, windows as they are asked for.
+2. **Before a page begins**, `App::on_dress` gives the engine a script for that host: the scriptlets its rules ask for (`assets/scriptlets.js`) and what to hide (`assets/hide.js`). It is worked out once for each address and taken away with the page.
+3. **While it grows**, `hide.js` says each new class and id once (`hasty:nomi`) and gets back the rules for every site that concern them: all of them would be tens of thousands. The answer is stopped before the page's own listeners.
+
+A list never brings code: it chooses among the scriptlets written here and gives them words. Those that change what a site answers obey only uBlock Origin's lists. Its rules that put code of their own in a page (`trusted-rpnt`) are ignored for this reason.
+
+Why not an extension: the engine ignores them in private windows and gives them no buttons. Off, the blocker loads, downloads and hears nothing.
 
 ## The browser's own pages
 
@@ -124,6 +136,7 @@ Each UI Automation object holds only which part it is and asks the window for th
 | `javascript:` or `user@host` in the bar | searched, never opened |
 | A bad certificate | the engine's warning page; the lock becomes a warning for that host |
 | Windows nobody clicked for | refused |
+| A filter list that has been tampered with | fetched over https from its author; it can refuse, hide and pick a scriptlet, never bring code |
 | An address from another program | the bar's rules, then only `http`, `https` and files of this computer; after `--link` nothing is an option |
 | A site asks for camera, microphone, position | the engine's own question; for notifications, which the engine refuses in silence, ours, and only after a click |
 | Words typed in the bar reach the search engine | only searches, without cookies, never from a private window; a setting stops it |

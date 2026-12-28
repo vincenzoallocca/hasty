@@ -39,7 +39,7 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella c
 - `F1` apre l'aiuto: le risposte alle domande più comuni e tutte le scorciatoie.
 - Per i suggerimenti le parole scritte nella barra vanno al motore di ricerca scelto, senza cookie. Un indirizzo completo non viene inviato, una finestra privata non invia niente, e si spegne dalle Impostazioni.
 - Finestre private: niente cronologia, cookie o dati su disco.
-- Blocco delle principali reti pubblicitarie e di tracciamento, anche nelle finestre private. Un sito che non funziona si esclude dalle Impostazioni.
+- Blocco di annunci, tracciatori e finestre pubblicitarie, anche nelle finestre private, con le liste di EasyList e uBlock Origin aggiornate ogni giorno. Toglie anche i riquadri vuoti. Lo scudo nella barra (`Ctrl+Maiusc+B`) dice quante richieste ha fermato e lo spegne su un sito o ovunque.
 - Schede ferme sospese dopo 5 minuti e poi scaricate. Mai se suonano o usano microfono, fotocamera, schermo, una chiamata o un video in finestra; mai scaricate se ci hai scritto. Una scheda scaricata torna allo stesso punto della pagina, con Indietro e Avanti.
 - Le password: le salva, le scrive da solo nei siti, le cerchi e le modifichi nella pagina Password. Si importano con un clic da Firefox e, dove il browser lo permette, da Chrome, Edge, Brave e Opera; altrimenti da un file CSV.
 - La memoria usata è sempre nella barra; un clic mostra quanto pesa la finestra e quanto il motore.
@@ -66,7 +66,7 @@ La finestra vuota è stata rimisurata il 27 dicembre: pesava 3 MB, ma la prima p
 
 - **Il motore è Chromium** (WebView2, aggiornato da Microsoft). La finestra pesa pochi megabyte, le pagine quanto altrove: il risparmio viene dalle schede scaricate o non ancora caricate.
 - **Niente estensioni.** Il motore può caricarle, ma senza pulsanti né finestre, e le ignora nelle finestre private.
-- **La lista dei blocchi è breve** (circa cento reti), non è EasyList: qualche annuncio passa.
+- **Nessun blocco ferma tutto.** Al primo avvio, finché le liste non arrivano, valgono solo le cento reti più grandi. Le regole che riscrivono il codice o le intestazioni delle pagine, o ripuliscono gli indirizzi, non sono applicate. Gli annunci dentro i video cambiano spesso e possono tornare.
 - **Una scheda scaricata viene riaperta dal sito**: tornano indirizzo, punto della pagina, Indietro e Avanti, non i riquadri che scorrono dentro la pagina né i dati che il sito tiene solo finché la scheda è aperta. Riaprendo Hasty restano solo gli indirizzi.
 - **Un sito a cui permetti le notifiche** non viene mai sospeso, quindi continua a occupare memoria. Gli altri, da sospesi, si fermano: anche un caricamento di file in corso.
 - **L'avviso di modifiche non salvate** non si vede se lo chiede solo un riquadro di un altro sito dentro la pagina.
@@ -85,6 +85,7 @@ cargo test
 node tests\e2e.mjs target\release\hasty.exe     # il browser vero, senza usare mouse e tastiera
 node tests\use.mjs target\release\hasty.exe     # l'uso di ogni giorno e i casi limite: due o tre minuti
 node tests\faults.mjs target\release\hasty.exe  # il motore che cade o si ferma: un minuto
+node tests\shield.mjs target\release\hasty.exe web   # il blocco della pubblicità: serve la rete
 node tests\sites.mjs target\release\hasty.exe   # una dozzina di siti veri: serve la rete
 powershell -File tests\a11y.ps1 -Exe target\release\hasty.exe   # nomi, tastiera e lettore di schermo
 powershell -File tests\memory.ps1 -Kind hasty -Exe target\release\hasty.exe
@@ -95,3 +96,5 @@ Com'è fatto e perché: [docs/architecture.md](docs/architecture.md). Aspetto: [
 ## Licenza
 
 [MIT](LICENSE): puoi usare, modificare e distribuire Hasty liberamente, conservando la nota di copyright.
+
+Il confronto con le liste è di [adblock-rust](https://github.com/brave/adblock-rust) di Brave (MPL 2.0), usato senza modifiche. Le liste non sono dentro Hasty: le scarica da [EasyList](https://easylist.to/) e [uBlock Origin](https://github.com/uBlockOrigin/uAssets), con le loro licenze.

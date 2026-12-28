@@ -214,7 +214,7 @@ pub enum Cmd {
     NewTab, CloseTab, ReopenTab, NextTab, PrevTab, GoTab(usize), LastTab,
     NewWindow, PrivateWindow, Address, Back, Forward, Reload, HardReload, Stop,
     Star, History, Bookmarks, Downloads, Settings, Memory, FullScreen, DevTools,
-    SleepOthers, Mute, Quit, Print, Find, TabList, Menu, Help, Passwords,
+    SleepOthers, Mute, Quit, Print, Find, TabList, Menu, Help, Passwords, Shield,
     /// 1 larger, -1 smaller, 0 as the site made it.
     Zoom(i8),
     /// From the page to the tabs, to the bar, and round again; true goes the other way.
@@ -239,7 +239,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
         },
         (true, true, _) => match c {
             'T' => ReopenTab, 'N' => PrivateWindow, 'O' => Bookmarks, '\t' => PrevTab,
-            'R' => HardReload, 'M' => Mute, 'Q' => Quit, 'W' => Quit, 'I' => DevTools, 'A' => TabList,
+            'R' => HardReload, 'M' => Mute, 'Q' => Quit, 'W' => Quit, 'I' => DevTools, 'A' => TabList, 'B' => Shield,
             '\u{bb}' => Zoom(1),
             _ => return None,
         },

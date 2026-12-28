@@ -42,7 +42,7 @@ struct Part {
 }
 
 /// The buttons and the field, in reading order.
-const BAR: [Hit; 11] = [Hit::Plus, Hit::Back, Hit::Forward, Hit::Reload, Hit::Lock, Hit::Field, Hit::Zoom, Hit::Star, Hit::Memory, Hit::Menu, Hit::CloseNotice];
+const BAR: [Hit; 12] = [Hit::Plus, Hit::Back, Hit::Forward, Hit::Reload, Hit::Lock, Hit::Field, Hit::Zoom, Hit::Star, Hit::Shield, Hit::Memory, Hit::Menu, Hit::CloseNotice];
 
 /// Everything in the window, in reading order. A part without a name is not there now.
 fn parts(look: &Look) -> Vec<Part> {
@@ -101,6 +101,10 @@ fn words(h: Hit, look: &Look) -> (String, &'static str) {
         Hit::Zoom => return (format!("Ingrandimento di questo sito {}%: torna al 100%", look.zoom), "Ctrl+0"),
         Hit::Star if !look.enabled(h) => ("", ""),
         Hit::Star => (if look.starred { "Togli dai preferiti" } else { "Salva nei preferiti" }, "Ctrl+D"),
+        Hit::Shield => match look.refused {
+            Some(n) => return (format!("Blocco della pubblicità attivo, richieste fermate in questa pagina: {n}"), "Ctrl+Maiusc+B"),
+            None => ("Blocco della pubblicità spento qui", "Ctrl+Maiusc+B"),
+        },
         Hit::Memory if !look.memory.is_empty() => return (format!("Memoria usata da finestra e motore: {}", look.memory), "Maiusc+Esc"),
         Hit::Memory => ("Memoria usata da finestra e motore", "Maiusc+Esc"),
         Hit::Menu => ("Menu", "F10"),
@@ -523,7 +527,7 @@ mod tests {
         let names = |change: fn(&mut Look)| sample(1000, 96, change, |l| parts(l).into_iter().map(|p| p.name).collect::<Vec<_>>());
         assert_eq!(names(|l| (l.tabs[0].resting, l.tabs[1].audio, l.tabs[1].title) = (true, true, "Radio")), [
             "Schede", "Posta in arrivo, sospesa", "Chiudi scheda", "Radio, audio attivo", "Chiudi scheda", "Nuova scheda", "Chiudi scheda",
-            "Preferiti aggiunti: 3.", "Nuova scheda", "Indietro", "Avanti", "Ricarica", "Indirizzo o ricerca", "Ingrandimento di questo sito 110%: torna al 100%", "Memoria usata da finestra e motore: 1234 MB", "Menu", "Chiudi avviso",
+            "Preferiti aggiunti: 3.", "Nuova scheda", "Indietro", "Avanti", "Ricarica", "Indirizzo o ricerca", "Ingrandimento di questo sito 110%: torna al 100%", "Blocco della pubblicità attivo, richieste fermate in questa pagina: 12", "Memoria usata da finestra e motore: 1234 MB", "Menu", "Chiudi avviso",
             "Riprendi da qui", "HASTE Collective, haste.it",
         ]);
         let page = names(|l| {
@@ -550,13 +554,13 @@ mod tests {
     fn the_keyboard_reaches_everything() {
         use Hit::*;
         let s = sample(1000, 96, |l| l.url = "https://haste.it/", |l| stops(&parts(l)));
-        assert_eq!(s, [Tab(0), Tab(1), Tab(2), Plus, Forward, Reload, Field, Zoom, Star, Memory, Menu, CloseNotice, Item(0)], "Indietro is off");
+        assert_eq!(s, [Tab(0), Tab(1), Tab(2), Plus, Forward, Reload, Field, Zoom, Star, Shield, Memory, Menu, CloseNotice, Item(0)], "Indietro is off");
         // The Tab key, from the open tab to the page and back.
         let walk = |back: bool, from: Hit| std::iter::successors(Some(from), |h| onward(&s, *h, 2, back)).collect::<Vec<_>>();
-        assert_eq!(walk(false, Tab(2)), [Tab(2), Plus, Forward, Reload, Field, Zoom, Star, Memory, Menu, CloseNotice, Item(0)]);
+        assert_eq!(walk(false, Tab(2)), [Tab(2), Plus, Forward, Reload, Field, Zoom, Star, Shield, Memory, Menu, CloseNotice, Item(0)]);
         assert_eq!(walk(true, Item(0)).last(), Some(&Tab(2)));
         assert_eq!(beside(&s, Tab(1)), [Tab(0), Tab(1), Tab(2), Plus]);
-        assert_eq!(beside(&s, Menu), [Forward, Reload, Zoom, Star, Memory, Menu, CloseNotice]);
+        assert_eq!(beside(&s, Menu), [Forward, Reload, Zoom, Star, Shield, Memory, Menu, CloseNotice]);
         let round = |back| std::iter::successors(Some(Area::Page), |a| Some(turn(*a, back))).take(4).collect::<Vec<_>>();
         assert_eq!(round(false), [Area::Page, Area::Tabs, Area::Bar, Area::Page]);
         assert_eq!(round(true), [Area::Page, Area::Bar, Area::Tabs, Area::Page]);
@@ -567,6 +571,7 @@ mod tests {
         sample(1000, 96, |l| (l.url, l.starred) = ("http://haste.it/", false), |l| {
             assert_eq!(tip(Hit::Star, l), "Salva nei preferiti (Ctrl+D)");
             assert_eq!(tip(Hit::Lock, l), "Attenzione: connessione non protetta");
+            assert!(tip(Hit::Shield, l).contains("attivo"));
             for h in BAR.into_iter().filter(|h| *h != Hit::Field) {
                 assert!(!tip(h, l).is_empty(), "{h:?}");
             }

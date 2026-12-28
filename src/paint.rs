@@ -13,7 +13,7 @@ use windows::{
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { None, Tab(usize), CloseTab(usize), Plus, Back, Forward, Reload, Zoom, Lock, Field, Star, Memory, Menu, CloseNotice, Item(usize), Min, Max, Close }
+pub enum Hit { None, Tab(usize), CloseTab(usize), Plus, Back, Forward, Reload, Zoom, Lock, Field, Star, Shield, Memory, Menu, CloseNotice, Item(usize), Min, Max, Close }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
@@ -76,6 +76,8 @@ impl Layout {
             right -= p(76);
             l.parts.push((Hit::Memory, Rect { x: right, y, w: p(76), h }));
         }
+        right -= p(56);
+        l.parts.push((Hit::Shield, Rect { x: right, y, w: p(56), h }));
         x += p(6);
         l.field = Rect { x, y, w: (right - p(6) - x).max(p(80)), h };
         let star = Rect { x: l.field.x + l.field.w - p(34), y: y + 1, w: p(33), h: h - 2 };
@@ -283,6 +285,8 @@ pub struct Look<'a> {
     pub starred: bool,
     /// Percent; shown when it is not 100.
     pub zoom: i32,
+    /// How many requests of this page were refused; nothing when the blocker is off for it.
+    pub refused: Option<u32>,
     pub editing: bool,
     pub memory: &'a str,
     pub notice: &'a str,
@@ -471,6 +475,16 @@ pub fn draw(dc: HDC, height: i32, look: &Look, motion: &Motion) {
             _ => "",
         };
         pen.tiny(tiny, r, ink);
+        if h == Hit::Shield {
+            let ink = mix(t.soft, t.over, glow);
+            let (sign, side) = (Rect { x: r.x + p(4), w: p(22), ..r }, Rect { x: r.x + p(27), w: r.w - p(29), ..r });
+            pen.glyph("\u{ea18}", sign, ink);
+            match look.refused {
+                Some(0) => {}
+                Some(n) => pen.text(&if n > 999 { "999".to_string() } else { n.to_string() }, side, f.small, ink, DT_LEFT),
+                None => pen.tiny("\u{e711}", Rect { w: p(16), ..side }, ink),
+            }
+        }
         if h == Hit::Memory {
             pen.text(look.memory, r, f.small, mix(t.soft, t.over, glow), DT_CENTER);
         }
@@ -576,7 +590,7 @@ pub mod tests {
         let tabs = [("Posta in arrivo", 7), ("Una radio dal titolo molto lungo, che non ci sta", 9), (NEW_TAB, 4)];
         let mut look = Look {
             layout: &layout, theme: DARK, fonts: &fonts, tabs: tabs.map(|(title, id)| TabLook { id, title, icon: None, resting: false, audio: false, muted: false }).into(),
-            active: 2, hover: Hit::None, down: Hit::None, ring: Hit::None, back: false, forward: true, progress: 0, url: "", pending: false, warn: false, zoom: 110, starred: false, editing: false,
+            active: 2, hover: Hit::None, down: Hit::None, ring: Hit::None, back: false, forward: true, progress: 0, url: "", pending: false, warn: false, zoom: 110, refused: Some(12), starred: false, editing: false,
             memory: "1234 MB", notice: "Preferiti aggiunti: 3.", maximised: false, focused: true, private: false, start: Some(&start),
         };
         change(&mut look);
