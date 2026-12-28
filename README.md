@@ -58,7 +58,7 @@ Misurata il 26 dicembre 2026 su un PC con Windows 11 e 8 GB: memoria privata di 
 | 4 pagine aperte | 390 MB | 406 MB |
 | Riaperto con le stesse 4 schede | 202 MB | non misurato |
 
-Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderne tre su quattro le ferma, ma da solo ha liberato appena 4 MB. L'EXE pesa 870 KB.
+Con le pagine aperte pesa quanto Chrome, perché il motore è lo stesso: il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderne tre su quattro le ferma, ma da solo ha liberato appena 4 MB. L'EXE pesa 900 KB.
 
 La finestra vuota è stata rimisurata il 27 dicembre: pesava 3 MB, ma la prima pagina doveva aspettare l'avvio del motore. Ora il motore si prepara mentre scrivi: da Invio alla prima immagine, con una pagina su questo PC, passano circa 0,14 secondi invece di 0,47.
 

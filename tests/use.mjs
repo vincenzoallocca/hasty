@@ -51,7 +51,7 @@ const parts = {
     await b.letters('haste.it'); await wait(1500); check('an address asks nothing', !(await b.offered()).length, await b.offered());
     await b.letters('meteo nap'); await list(l => l.length > 2, 6000); const e = await b.edit(); await b.key(0x28, 0, e); await wait(600);
     check('the arrow takes the engine\'s first and the list stays', await b.bar() === theirs[0] && await b.top('Auto-Suggest Dropdown') !== '0', [await b.bar(), theirs[0]]);
-    await b.key(0x1b, 0, e); check('Esc leaves the page\'s address', await until(async () => (await b.bar()).endsWith('/a'), 3000), await b.bar()); await b.stop();
+    await b.key(0x1b, 0, e); await wait(200); check('Esc closes the list', await b.top('Auto-Suggest Dropdown') === '0'); await b.key(0x1b, 0, e); check('…and once more leaves the page\'s address', await until(async () => (await b.bar()).endsWith('/a'), 3000), await b.bar()); await b.stop();
     b.fresh('offers-privata'); keep(true); await b.start(['--private', `${base}/a`]); await b.tabsAre('*a');
     await b.letters('meteo nap'); await wait(1500); check('a private window asks nothing', !(await b.offered()).length, await b.offered()); await b.stop();
   },
