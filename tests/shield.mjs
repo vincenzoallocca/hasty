@@ -18,7 +18,8 @@ const site = createServer((q, a) => {
     <iframe id=rete src="https://ad.doubleclick.net/ddm/x" style="width:300px;height:250px"></iframe><img id=conta src="https://www.google-analytics.com/collect?v=1" style="width:40px;height:40px">`);
 });
 await new Promise(r => site.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${site.address().port}`;
+// By a name of its own: EasyList spares the pages of 127.0.0.1.
+const base = `http://giornale.example:${site.address().port}`, flags = { flags: '--host-resolver-rules="MAP giornale.example 127.0.0.1"' };
 const load = src => `new Promise(d=>{const s=document.createElement('script');s.src='${src}';s.onload=()=>d('loaded');s.onerror=()=>d('refused');document.head.append(s)})`;
 const shown = id => `document.querySelector('${id}').getClientRects().length>0`;
 const shield = n => b.has(`Blocco della pubblicità ${n}`);
@@ -56,7 +57,7 @@ const tries = [
 ];
 
 try {
-  await b.start([`${base}/`]); let p = await b.talk(await b.page(base));
+  await b.start([`${base}/`], flags); let p = await b.talk(await b.page(base));
   const dat = join(b.data, 'filtri/blocco.dat'), t0 = Date.now();
   check('the lists arrive by themselves', await until(() => existsSync(dat), 90000)); console.log(`     ${Date.now() - t0} ms after the page, ${(statSync(dat).size / 1048576).toFixed(1)} MB on disk`);
   await wait(500); await p.send('Page.reload'); await wait(2500);
@@ -72,8 +73,8 @@ try {
 
   const press = async i => { await b.key('B', 3); const lines = await b.menu(); await b.pick(i); await wait(2500); return lines; };
   const state = async () => { const p = await b.talk(await b.page(base)); const r = [await p.run(shown('.adsbygoogle')), await p.run(load('https://www.google-analytics.com/analytics.js?' + Math.random()))]; p.close(); return r.join(); };
-  let lines = await press(2); check('the shield turns it off on this site', lines[0]?.startsWith('-Richieste fermate in questa pagina: ') && lines[2] === ' Spegni su 127.0.0.1' && (await state()).startsWith('true,loaded') && b.json('impostazioni.json').allow.join() === '127.0.0.1', [lines, await state()]);
-  check('…says so', await shield('spento qui')); lines = await press(2); check('…and on again', lines[2] === ' Riaccendi su 127.0.0.1' && (await state()).startsWith('false,') && !b.json('impostazioni.json').allow.length, [lines, await state()]);
+  let lines = await press(2); check('the shield turns it off on this site', lines[0]?.startsWith('-Richieste fermate in questa pagina: ') && lines[2] === ' Spegni su giornale.example' && (await state()).startsWith('true,loaded') && b.json('impostazioni.json').allow.join() === 'giornale.example', [lines, await state()]);
+  check('…says so', await shield('spento qui')); lines = await press(2); check('…and on again', lines[2] === ' Riaccendi su giornale.example' && (await state()).startsWith('false,') && !b.json('impostazioni.json').allow.length, [lines, await state()]);
   lines = await press(3); check('…or off everywhere', lines[3] === ' Spegni su tutti i siti' && await state() === 'true,loaded' && b.json('impostazioni.json').block_ads === false, [lines, await state()]);
   lines = await press(3); await wait(1500); await b.key('R', 1); await wait(2000); check('…and on everywhere', lines[3] === ' Accendi il blocco della pubblicità' && (await state()).startsWith('false,'), [lines, await state()]);
 

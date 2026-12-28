@@ -115,6 +115,8 @@ struct Tab {
     refused: u32,
     /// The scripts its pages are given, and the engine's names for them once it has said them.
     dressed: Vec<(Rc<Dress>, Option<String>)>,
+    /// Pages and frames that wait for the engine to have those scripts.
+    held: Vec<engine::Held>,
 }
 
 impl Tab {
@@ -639,6 +641,7 @@ impl App {
             let old = t.engine.replace((ctl.clone(), view.clone()));
             t.guarded = false;
             t.dressed.clear();
+            t.held.clear();
             // Typed while the tab was being made; a page's own window is already on its way.
             (t.pending.clone().or((!popup).then(|| t.page.url.clone())), old)
         }) else {
@@ -1694,16 +1697,39 @@ impl App {
         }
         if let Some(d) = new.filter(|_| !wears) {
             self.tab(id, |t| t.dressed.push((d.clone(), None)));
-            let _ = engine::wear(id, view, d);
+            if engine::wear(id, view, d.clone()).is_err() {
+                self.on_dressed(id, view, &d, None);
+            }
         }
     }
 
-    pub fn on_dressed(&self, id: u32, view: &View, dress: &Rc<Dress>, name: String) {
-        let kept = self.tab(id, |t| t.dressed.iter_mut().find(|(d, _)| Rc::ptr_eq(d, dress)).map(|d| d.1 = Some(name.clone())).is_some());
+    pub fn on_dressed(&self, id: u32, view: &View, dress: &Rc<Dress>, name: Option<String>) {
+        let kept = self.tab(id, |t| {
+            let i = t.dressed.iter().position(|(d, _)| Rc::ptr_eq(d, dress))?;
+            match &name {
+                Some(n) => t.dressed[i].1 = Some(n.clone()),
+                None => { t.dressed.remove(i); }
+            }
+            Some(())
+        });
         // Another page came before the engine answered.
-        if !kept.is_some_and(|k| k.0) {
+        if let Some(name) = name.filter(|_| !kept.is_some_and(|k| k.0.is_some())) {
             engine::undress(view, &name);
         }
+        if !self.dressing(id) {
+            for page in self.tab(id, |t| std::mem::take(&mut t.held)).map_or(Vec::new(), |h| h.0) {
+                let _ = unsafe { page.Complete() };
+            }
+        }
+    }
+
+    /// The engine has not taken yet all the scripts tab `id` was given.
+    pub fn dressing(&self, id: u32) -> bool {
+        self.tab(id, |t| t.dressed.iter().any(|d| d.1.is_none())).is_some_and(|d| d.0)
+    }
+
+    pub fn hold(&self, id: u32, page: engine::Held) {
+        self.tab(id, |t| t.held.push(page));
     }
 
     /// A page asks what to hide: the names of classes and of ids seen in it, then the frames and
