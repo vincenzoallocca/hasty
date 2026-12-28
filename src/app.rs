@@ -8,6 +8,7 @@ use crate::{
     defaults,
     engine::{self, Controller, Env, Opener, View},
     motion::{Goal, Motion},
+    offers,
     pages,
     paint::{self, px, Fonts, Hit, Icon, Layout, Look, TabLook, Theme},
     rules::{self, Cmd, Rest, Trail},
@@ -50,10 +51,13 @@ pub enum Later { Do(Cmd), Close(u32), Leave, Notify(u32, engine::Question), Engi
 const WM_LATER: u32 = WM_APP + 1;
 /// The screen is ready for the next step of what moves.
 const WM_FRAME: u32 = WM_APP + 2;
+/// The search engine has answered.
+const WM_OFFERS: u32 = WM_APP + 3;
 const SAVE: usize = 1;
 const TICK: usize = 2;
 const LEAVE: usize = 3;
 const AGAIN: usize = 4;
+const ASK: usize = 5;
 
 #[derive(Default)]
 struct Tab {
@@ -207,6 +211,12 @@ pub struct App {
     known: RefCell<Vec<(String, String)>>,
     words: Arc<Mutex<Vec<String>>>,
     drop: RefCell<Option<IAutoCompleteDropDown>>,
+    /// What asks the search engine: there only while the bar is in use.
+    asker: RefCell<Option<mpsc::Sender<(String, String)>>>,
+    answer: offers::Answer,
+    /// The last answer taken, and the words last looked at.
+    offers: RefCell<(String, Vec<String>)>,
+    looked: RefCell<String>,
     /// The last page taken out of the bookmarks (true) or the history, and its place, for one undo.
     removed: RefCell<Option<(bool, usize, Page)>>,
     /// A login just sent from a tab, until it is known whether it went through.
@@ -342,7 +352,7 @@ pub fn run(args: Args) -> Result<()> {
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
             hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
-            known: Default::default(), words: Default::default(), drop: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
+            known: Default::default(), words: Default::default(), drop: Default::default(), asker: Default::default(), answer: Default::default(), offers: Default::default(), looked: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
 
@@ -1706,6 +1716,7 @@ impl App {
                 "search" if store::SEARCH.iter().any(|e| e.1 == value) => s.search = value.into(),
                 "restore" => s.restore = on,
                 "history" => s.history = on,
+                "suggest" => s.suggest = on,
                 "sleep_after" => s.sleep_after = value.parse().unwrap_or(s.sleep_after),
                 "block_ads" => s.block_ads = on,
                 "tracking" => s.tracking = value.parse().unwrap_or(s.tracking).clamp(0, 3),
@@ -2307,8 +2318,12 @@ impl App {
         let url = self.shown();
         if !self.args.private {
             let mut have = HashSet::new();
-            let known = self.bookmarks.borrow().iter().chain(&self.store.history())
-                .map(|p| {
+            let known = self.bookmarks.borrow().iter().map(|p| (p, false)).chain(self.store.history().iter().map(|p| (p, true)))
+                .map(|(p, past)| {
+                    // A past search comes back as its words; its title would only add the engine's name.
+                    if let Some(words) = rules::searched(&p.url).filter(|_| past) {
+                        return (words, String::new());
+                    }
                     // Shown short only when the short form leads back to the same place.
                     let short = rules::pretty(&p.url);
                     let same = self.resolve(short).is_some_and(|u| u.trim_end_matches('/') == p.url.trim_end_matches('/'));
@@ -2352,10 +2367,67 @@ impl App {
         if list.as_ref().is_some_and(|l| engine::chosen(l) == typed && !typed.is_empty()) {
             return;
         }
-        *self.words.lock().unwrap() = rules::suggest(&self.known.borrow(), &typed);
-        if let Some(list) = list {
-            let _ = unsafe { list.ResetEnumerator() };
+        self.list(&typed);
+        // The same words come again when the list opens: they are asked about once.
+        if self.looked.replace(typed.clone()) != typed {
+            let _ = unsafe { KillTimer(Some(self.hwnd), ASK) };
+            if self.ask_at(&typed).is_some() {
+                unsafe { SetTimer(Some(self.hwnd), ASK, 150, None) };
+            }
         }
+    }
+
+    fn list(&self, typed: &str) {
+        let list = rules::blend(rules::suggest(&self.known.borrow(), typed), typed, &self.offers.borrow());
+        *self.words.lock().unwrap() = list;
+        let drop = self.drop.borrow().clone();
+        if let Some(drop) = drop {
+            let _ = unsafe { drop.ResetEnumerator() };
+        }
+    }
+
+    fn ask_at(&self, typed: &str) -> Option<String> {
+        let s = self.settings.borrow();
+        (s.suggest && !self.args.private).then(|| rules::ask(typed, &s.search)).flatten()
+    }
+
+    /// The hand has stopped for a moment: the engine is asked about the words in the bar.
+    fn ask(&self) {
+        let typed = self.typed();
+        // Words picked from the list are not a question.
+        if !self.editing.get() || *self.looked.borrow() != typed {
+            return;
+        }
+        if let Some(url) = self.ask_at(&typed) {
+            let mut asker = self.asker.borrow_mut();
+            let _ = asker.get_or_insert_with(|| offers::start(self.hwnd, WM_OFFERS, self.answer.clone())).send((typed, url));
+        }
+    }
+
+    fn take_offers(&self) {
+        let got = std::mem::take(&mut *self.answer.lock().unwrap());
+        // Late answers, for words that are no longer there, would move the list under the hand.
+        if !self.editing.get() || got.0.is_empty() || got.0 != self.typed() {
+            return;
+        }
+        let typed = got.0.trim().to_string();
+        *self.offers.borrow_mut() = (typed.clone(), got.1);
+        self.list(&typed);
+        let (mut from, mut to) = (0u32, 0u32);
+        unsafe { SendMessageW(self.edit, EM_GETSEL, Some(WPARAM(&mut from as *mut _ as usize)), Some(LPARAM(&mut to as *mut _ as isize))) };
+        let shown = self.drop.borrow().clone().is_none_or(|l| engine::dropped(&l));
+        // Windows opens its list only for a key: this one writes nothing. Over a selection it would.
+        if !shown && from == to && !self.words.lock().unwrap().is_empty() {
+            unsafe { SendMessageW(self.edit, WM_CHAR, Some(WPARAM(0)), None) };
+        }
+    }
+
+    /// The bar is left: the thread ends, and its connection with it.
+    fn stop_asking(&self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), ASK) };
+        *self.asker.borrow_mut() = None;
+        *self.offers.borrow_mut() = Default::default();
+        self.looked.borrow_mut().clear();
     }
 
     fn enter(&self) {
@@ -2672,6 +2744,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                         }
                         a.suggest();
                     } else if code == EN_KILLFOCUS && !a.away.get() && a.editing.replace(false) {
+                        a.stop_asking();
                         a.show_address();
                     }
                 } else if let Some((cmd, name)) = MENU.get(id.wrapping_sub(MENU_ID)) {
@@ -2708,6 +2781,11 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let _ = KillTimer(Some(h), AGAIN);
                 a.start_engine();
             }
+            WM_TIMER if w.0 == ASK => {
+                let _ = KillTimer(Some(h), ASK);
+                a.ask();
+            }
+            WM_OFFERS => a.take_offers(),
             WM_FRAME => a.frame(),
             WM_LATER => {
                 let next = a.later.borrow_mut().pop_front();

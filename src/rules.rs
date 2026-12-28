@@ -1,6 +1,7 @@
 //! Decisions with no Windows in them: what the address bar means, which key does what,
 //! and when a tab in the background gives its memory back.
 
+use crate::store::{SEARCH, SUGGEST};
 use std::net::IpAddr;
 
 /// Turns what was typed into an address, or into a search. `template` holds `{q}`.
@@ -127,6 +128,61 @@ pub fn suggest(known: &[(String, String)], typed: &str) -> Vec<String> {
     // Stable: bookmarks, then the newest, stay in that order.
     found.sort_by_key(|f| f.0);
     found.into_iter().take(8).map(|f| f.1.clone()).collect()
+}
+
+/// Where to ask how `typed` may go on, when it is a search. An address is its site's business only.
+pub fn ask(typed: &str, template: &str) -> Option<String> {
+    let t = typed.trim();
+    if !(2..=100).contains(&t.chars().count()) || t.contains(['@', '\\']) || t.contains("://") {
+        return None;
+    }
+    let words = encode(t, b"");
+    if resolve(t, template)? != template.replace("{q}", &words) {
+        return None;
+    }
+    SEARCH.iter().zip(SUGGEST).find(|(e, _)| e.1 == template).map(|(_, s)| s.replace("{q}", &words))
+}
+
+/// What an engine answers, `["words", ["offer", …], …]`, without what could not be typed.
+pub fn offered(answer: &[u8]) -> Vec<String> {
+    let all: serde_json::Value = serde_json::from_slice(answer).unwrap_or_default();
+    let list = all.get(1).and_then(|l| l.as_array()).into_iter().flatten().filter_map(|o| o.as_str());
+    list.filter(|o| !o.trim().is_empty() && o.chars().count() <= 100 && !o.contains(char::is_control)).map(String::from).collect()
+}
+
+/// The list under the bar: what this computer knows first, then the engine's offers. Those for
+/// earlier words stay while they still fit, so the list does not come and go at every letter.
+pub fn blend(mut mine: Vec<String>, typed: &str, (asked, offers): &(String, Vec<String>)) -> Vec<String> {
+    let typed = typed.trim().to_lowercase();
+    if typed.is_empty() {
+        return mine;
+    }
+    let mut more: Vec<&String> = offers.iter().filter(|o| asked.to_lowercase() == typed || o.to_lowercase().starts_with(&typed)).collect();
+    more.retain(|o| o.to_lowercase() != typed);
+    if !more.is_empty() {
+        mine.truncate(4);
+    }
+    for o in more {
+        if mine.len() < 8 && !mine.iter().any(|m| m.to_lowercase() == o.to_lowercase()) {
+            mine.push(o.clone());
+        }
+    }
+    mine
+}
+
+/// The words that were searched, when `url` is a page of results.
+pub fn searched(url: &str) -> Option<String> {
+    let query = SEARCH.iter().find_map(|e| url.strip_prefix(&e.1[..=e.1.find('?')?]))?;
+    let words = query.split('#').next()?.split('&').find_map(|p| p.strip_prefix("q="))?;
+    let (raw, mut out, mut i) = (words.as_bytes(), Vec::new(), 0);
+    while i < raw.len() {
+        let code = raw.get(i + 1..i + 3).filter(|_| raw[i] == b'%').and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        out.push(code.unwrap_or(if raw[i] == b'+' { b' ' } else { raw[i] }));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    let out = String::from_utf8(out).ok()?;
+    let out = out.trim();
+    (!out.is_empty() && out.chars().count() <= 100 && !out.contains(char::is_control)).then(|| out.to_string())
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -349,6 +405,46 @@ mod tests {
         assert_eq!(suggest(&known, "collective"), ["haste.it"]);
         assert_eq!(suggest(&known, "NAPOLI wiki"), ["it.wikipedia.org/wiki/Napoli"]);
         assert!(suggest(&known, " ").is_empty() && suggest(&known, "zzz").is_empty());
+    }
+
+    #[test]
+    fn only_searches_are_sent_to_the_engine() {
+        let google = SEARCH[0].1;
+        assert_eq!(ask(" perché il ", google).unwrap(), "https://www.google.com/complete/search?client=firefox&ie=utf-8&oe=utf-8&q=perch%C3%A9%20il");
+        for (_, template) in SEARCH {
+            assert!(ask("meteo", template).unwrap().ends_with("q=meteo") || template.contains("bing"));
+        }
+        for kept in ["m", " ", "haste.it", "https://a.it/x y", "localhost:3000", "192.168.1.1", "C:\\a b", "C:/a", "io@a.it", "x://y z", "hasty://aiuto/", &"a".repeat(101)] {
+            assert_eq!(ask(kept, google), None, "{kept}");
+        }
+        assert_eq!(ask("meteo", S), None, "an engine nobody knows");
+    }
+
+    #[test]
+    fn offers_join_what_is_known() {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(offered(r#"["me",["meteo","perché"," ","a\u0000b",3],[],{"x":1}]"#.as_bytes()), ["meteo", "perché"]);
+        assert!([&b""[..], b"<html>", b"{}", b"[1]", b"[1,2]", b"[\"\xff\"]"].iter().all(|b| offered(b).is_empty()));
+        let got = ("me".to_string(), list(&["Meteo", "me", "mela", "amen"]));
+        assert_eq!(blend(list(&["meteo.it"]), "me", &got), ["meteo.it", "Meteo", "mela", "amen"]);
+        assert_eq!(blend(vec![], "MET", &got), ["Meteo"], "still good one letter later");
+        assert_eq!(blend(list(&["meteo"]), "met", &got), ["meteo"], "never twice");
+        assert!(blend(vec![], " ", &got).is_empty() && blend(vec![], "x", &got).is_empty());
+        let many: Vec<_> = (0..8).map(|n| format!("m{n}")).collect();
+        assert_eq!(blend(many.clone(), "x", &got), many);
+        assert_eq!(blend(many, "me", &got), ["m0", "m1", "m2", "m3", "Meteo", "mela", "amen"]);
+    }
+
+    #[test]
+    fn past_searches() {
+        for (_, template) in SEARCH {
+            assert_eq!(searched(&resolve("perché 100% + è", template).unwrap()).unwrap(), "perché 100% + è");
+        }
+        assert_eq!(searched("https://www.google.com/search?sca=1&q=meteo+napoli&x=2#a").unwrap(), "meteo napoli");
+        assert_eq!(searched("https://www.google.com/search?q=100%&x").unwrap(), "100%");
+        for none in ["https://www.google.com/search?q=", "https://www.google.com/search?q=%ff", "https://www.google.com/search?q=a%0ab", "https://a.it/?q=x", "https://www.google.com/"] {
+            assert_eq!(searched(none), None, "{none}");
+        }
     }
 
     #[test]

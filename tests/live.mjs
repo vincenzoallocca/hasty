@@ -67,6 +67,13 @@ export class Browser {
   async edit() { return this.ps(`[string][H]::FindWindowEx([IntPtr]${this.h},[IntPtr]::Zero,'Edit',$null)`); }
   async bar() { return this.ps(`[H]::Text([H]::FindWindowEx([IntPtr]${this.h},[IntPtr]::Zero,'Edit',$null))`); }
   async type(text, mods = 0) { const e = await this.edit(); await this.ps(`[void][H]::SendMessage([IntPtr]${e},0xC,[IntPtr]::Zero,'${text.replaceAll("'", "''")}')`); await this.key(13, mods, e); }
+  /// Letters one by one in the bar, emptied first, as a hand writes them: the list under it opens only so.
+  async letters(text) {
+    await this.key('L', 1); const e = await this.edit(); await this.ps(`[void][H]::SendMessage([IntPtr]${e},0xC,[IntPtr]::Zero,'')`);
+    for (const c of text) { await this.post(0x102, c.charCodeAt(0), 1, e); await wait(40); }
+  }
+  /// The lines of that list, while it is open.
+  async offered() { const w = await this.top('Auto-Suggest Dropdown'); return w === '0' ? [] : (await this.ps(`Kind ${w} ListItem | % { $_.Current.Name }`)).split('\n').filter(Boolean); }
   /// The tabs as a screen reader hears them; the open one has a star before its name.
   async tabs() { return (await this.ps(`Kind ${this.h} TabItem | % { $(if ($_.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) { '*' } else { '' }) + $_.Current.Name }`)).split('\n').filter(Boolean); }
   tabsAre(want, ms = 8000) { return until(async () => (await this.tabs()).join('|') === want, ms); }

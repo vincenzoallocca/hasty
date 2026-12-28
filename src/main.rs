@@ -5,6 +5,7 @@ mod browsers;
 mod defaults;
 mod engine;
 mod motion;
+mod offers;
 mod pages;
 mod paint;
 mod rules;

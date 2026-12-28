@@ -32,6 +32,27 @@ await new Promise(r => site.listen(0, '127.0.0.1', r));
 const port = site.address().port, base = `http://127.0.0.1:${port}`, other = `http://localhost:${port}`;
 
 const parts = {
+  async offers() {
+    const past = [['https://www.google.com/search?q=zuppa+di+zqxw&sca=1', 'zuppa di zqxw - Cerca con Google'], [`${base}/zqxpagina`, 'zqxpagina']], keep = on => {
+      mkdirSync(join(b.data, 'profili/Principale'), { recursive: true }); writeFileSync(b.file('impostazioni.json'), JSON.stringify({ import_seen: true, welcome: false, suggest: on }));
+      writeFileSync(b.file('history.jsonl'), past.map(([url, title]) => JSON.stringify({ url, title, at: 1 }) + '\n').join('')); };
+    const list = (want, ms) => until(async () => { const l = await b.offered(); return want(l) && l; }, ms);
+    keep(false); await b.start([`${base}/a`]); await b.tabsAre('*a');
+    await b.letters('zuppa'); check('a past search comes back as its words', (await list(l => l.length, 4000))?.join() === 'zuppa di zqxw', await b.offered());
+    await b.letters('zqx'); check('…beside the pages seen', (await list(l => l.length === 2, 4000))?.some(l => l.endsWith('/zqxpagina')), await b.offered());
+    await b.letters('meteo nap'); await wait(1500); check('with the setting off nothing is offered from outside', !(await b.offered()).length, await b.offered()); await b.stop();
+    if (!await fetch('https://www.google.com/complete/search?client=firefox&q=meteo').then(r => r.ok, () => false)) return console.log('--   the engine\'s offers not tried: no network');
+    b.fresh('offers-rete'); keep(true); await b.start([`${base}/a`]); await b.tabsAre('*a');
+    await b.letters('meteo nap'); const got = await list(l => l.length > 2, 6000); check('the engine offers how to go on', got?.some(l => l.startsWith('meteo napoli')), await b.offered());
+    check('…and what was typed is untouched', await b.bar() === 'meteo nap', await b.bar());
+    await b.letters('zuppa'); check('what is known here comes first', (await list(l => l.length > 2, 6000))?.[0] === 'zuppa di zqxw', await b.offered());
+    await b.letters('haste.it'); await wait(1500); check('an address asks nothing', !(await b.offered()).length, await b.offered());
+    await b.letters('meteo nap'); await list(l => l.length > 2, 6000); const e = await b.edit(); await b.key(0x28, 0, e); await wait(600); const first = await b.bar(), lines = await b.offered();
+    check('the arrow takes the first line and the list stays', first === lines[0] && lines.length > 2, [first, lines]);
+    await b.key(0x1b, 0, e); await b.stop();
+    b.fresh('offers-privata'); keep(true); await b.start(['--private', `${base}/a`]); await b.tabsAre('*a');
+    await b.letters('meteo nap'); await wait(1500); check('a private window asks nothing', !(await b.offered()).length, await b.offered()); await b.stop();
+  },
   async tabs() {
     await b.start([`${base}/a`, `${base}/b`, `${base}/c`, `${base}/d`]);
     check('the last address opens, the others wait', await b.tabsAre(`127.0.0.1:${port}/a, sospesa|127.0.0.1:${port}/b, sospesa|127.0.0.1:${port}/c, sospesa|*d`) || await until(async () => (await b.tabs())[3] === '*d'), await b.tabs());
@@ -400,11 +421,11 @@ const parts = {
     await click('[data-a=clear-history]'); await wait(300); check('clearing asks first', visits() !== ''); await wait(300); await click('[data-a=clear-history]'); check('…then clears', await until(() => visits() === ''), visits());
 
     const set = (k, v) => p.run(`{const c=document.querySelector('#${k}');c[c.type==='checkbox'?'checked':'value']=${JSON.stringify(v)};c.dispatchEvent(new Event('change',{bubbles:true}))}`);
-    const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', save_passwords: false };
+    const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', save_passwords: false, suggest: false };
     await p.send('Page.navigate', { url: 'hasty://impostazioni/' }); await wait(700); for (const [k, v] of Object.entries(all)) { await set(k, v); await wait(150); }
     p.close(); await wait(500); await b.stop(); await b.start(); await b.key(0xbc, 1); p = await b.talk(await b.page('hasty://impostazioni/')); await wait(500);
     const kept = await p.run(`Object.fromEntries([...document.querySelectorAll('[data-k]')].map(c=>[c.id,c.type==='checkbox'?c.checked:c.value]))`);
-    check('every setting is there after a restart', JSON.stringify(kept) === JSON.stringify(Object.fromEntries(Object.keys(kept).map(k => [k, all[k]]))) && Object.keys(kept).length === 9, kept);
+    check('every setting is there after a restart', JSON.stringify(kept) === JSON.stringify(Object.fromEntries(Object.keys(kept).map(k => [k, all[k]]))) && Object.keys(kept).length === 10, kept);
     check('…the tabs are not brought back, and pages are dark', (await b.tabs()).length === 1 && await p.run(`matchMedia('(prefers-color-scheme:dark)').matches`), await b.tabs());
     await p.send('Page.navigate', { url: `${base}/zitta` }); await wait(900); check('…and nothing is written in the history', visits() === '', visits());
     p.close(); await b.stop();

@@ -7,6 +7,7 @@ engine.rs  the only file that talks to WebView2
 a11y.rs    names, keyboard and UI Automation for what app.rs draws
 paint.rs   layout, hit testing, themes, GDI drawing
 motion.rs  what glides, and which places have to be drawn again
+offers.rs  what the search engine offers to complete the words in the bar
 rules.rs   pure decisions: address or search, shortcuts, when a tab rests
 store.rs   settings, bookmarks, history, session on disk; reads other browsers' bookmarks
 vault.rs   the saved passwords, closed for this Windows account
@@ -79,6 +80,12 @@ The list holds no password; one reaches the page only when its line is opened.
 
 `browsers.rs` reads the others, after a click on their name. Chromium's files open with the DPAPI key kept beside them; entries marked `v20` are closed for that browser alone and are left there, with the way to export them. Firefox's are opened by its own `nss3.dll`, from `logins.db` or `logins.json`, whichever its preferences say is in use. SQLite is the one inside Windows. None of these libraries is loaded before the click.
 
+## Suggestions
+
+The list under the bar is Windows' own (`IAutoComplete`); `rules::suggest` and `rules::blend` choose what is in it. Bookmarks, pages and past searches come from this computer at once. 150 ms after the last letter, `offers.rs` asks the chosen engine over WinHTTP, without cookies, and its answer joins the list if the words are still the same. `rules::ask` decides what may be sent: never a whole address, a path, or anything with `@`.
+
+The thread and its connection exist only while the bar is in use, and `winhttp.dll` is loaded at the first question, so a window at rest and the start cost what they did.
+
 ## Closing
 
 The engine closes a page without its `beforeunload`. Its own way of asking (`Page.close`) runs the page's farewell as soon as it is allowed to, so a window with many tabs could not be called off half way. `App::close` instead sends every page the event itself, shows one question on the first page that objects, and touches nothing until the user has answered. A page that says nothing for three seconds counts as stuck and gets the question too: it can never hold the window. Pages nobody has clicked or typed in have no say, as in Chromium.
@@ -117,6 +124,7 @@ Each UI Automation object holds only which part it is and asks the window for th
 | Windows nobody clicked for | refused |
 | An address from another program | the bar's rules, then only `http`, `https` and files of this computer; after `--link` nothing is an option |
 | A site asks for camera, microphone, position | the engine's own question; for notifications, which the engine refuses in silence, ours, and only after a click |
+| Words typed in the bar reach the search engine | only searches, without cookies, never from a private window; a setting stops it |
 | Traces of a private window | its own engine profile in memory; no history, session or settings are written |
 
 Offering to save passwords is on by default and can be turned off in the settings; `vault.rs` keeps them, not the engine. SmartScreen stays on.

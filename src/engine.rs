@@ -481,6 +481,13 @@ pub fn chosen(list: &windows::Win32::UI::Shell::IAutoCompleteDropDown) -> String
     text(|p| unsafe { list.GetDropDownStatus(&mut flags, p) })
 }
 
+/// Whether the address bar's list is open.
+pub fn dropped(list: &windows::Win32::UI::Shell::IAutoCompleteDropDown) -> bool {
+    let mut flags = 0;
+    text(|p| unsafe { list.GetDropDownStatus(&mut flags, p) });
+    flags & windows::Win32::UI::Shell::ACDD_VISIBLE != 0
+}
+
 /// The shortcut being pressed now, if it is one of ours.
 pub fn keys(vk: u32) -> Option<crate::rules::Cmd> {
     let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;

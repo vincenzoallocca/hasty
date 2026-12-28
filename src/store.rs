@@ -23,6 +23,8 @@ pub struct Settings {
     /// The page that brings passwords from other browsers has had its chance.
     pub import_seen: bool,
     pub history: bool,
+    /// The words typed in the bar go to the search engine, which offers how to complete them.
+    pub suggest: bool,
     /// 0 follows Windows, 1 light, 2 dark: the engine's own numbers.
     pub look: i32,
     /// Sites whose pages keep their ads, subdomains included.
@@ -42,6 +44,7 @@ impl Default for Settings {
             save_passwords: true,
             import_seen: false,
             history: true,
+            suggest: true,
             look: 0,
             allow: Vec::new(),
             welcome: true,
@@ -54,6 +57,14 @@ pub const SEARCH: [(&str, &str); 4] = [
     ("DuckDuckGo", "https://duckduckgo.com/?q={q}"),
     ("Bing", "https://www.bing.com/search?q={q}"),
     ("Ecosia", "https://www.ecosia.org/search?q={q}"),
+];
+
+/// Where each of `SEARCH` answers with what it offers, all in the same form.
+pub const SUGGEST: [&str; 4] = [
+    "https://www.google.com/complete/search?client=firefox&ie=utf-8&oe=utf-8&q={q}",
+    "https://duckduckgo.com/ac/?type=list&q={q}",
+    "https://www.bing.com/osjson.aspx?query={q}",
+    "https://ac.ecosia.org/autocomplete?type=list&q={q}",
 ];
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]

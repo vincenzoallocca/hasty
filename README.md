@@ -29,7 +29,7 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella c
 ## Cosa fa
 
 - Schede: riordino, clic centrale per chiudere, menu con il tasto destro, elenco (`Ctrl+Maiusc+A`), riapertura, sessione ripresa all'avvio. Un link aperto con `Ctrl` o con la rotella resta dietro.
-- Barra unica per indirizzi e ricerche, con suggerimenti da preferiti e cronologia; il tasto destro ha anche “Incolla e vai”.
+- Barra unica per indirizzi e ricerche, con suggerimenti da preferiti, pagine viste, ricerche già fatte e motore di ricerca; il tasto destro ha anche “Incolla e vai”.
 - Al primo avvio, una pagina breve porta qui con un clic i preferiti di Chrome o Edge: legge solo i loro file dei preferiti e non li modifica.
 - Preferiti (importa ed esporta il file HTML di qualsiasi browser), cronologia giorno per giorno, download, stampa, strumenti di sviluppo. Quello che togli da un elenco si può rimettere subito.
 - L'ingrandimento (`Ctrl` con `+`, `-` e `0`) viene ricordato per ogni sito.
@@ -37,6 +37,7 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella c
 - Può essere il browser predefinito: il pulsante nelle Impostazioni lo mette fra i browser di Windows (solo per il tuo utente) e apre la pagina dove scegli tu. Un altro lo toglie.
 - Fotocamera, microfono, posizione e notifiche: ogni sito deve chiedere. Le risposte si rivedono e si cambiano dalle Impostazioni.
 - `F1` apre l'aiuto: le risposte alle domande più comuni e tutte le scorciatoie.
+- Per i suggerimenti le parole scritte nella barra vanno al motore di ricerca scelto, senza cookie. Un indirizzo completo non viene inviato, una finestra privata non invia niente, e si spegne dalle Impostazioni.
 - Finestre private: niente cronologia, cookie o dati su disco.
 - Blocco delle principali reti pubblicitarie e di tracciamento, anche nelle finestre private. Un sito che non funziona si esclude dalle Impostazioni.
 - Schede ferme sospese dopo 5 minuti e poi scaricate. Mai se suonano o usano microfono, fotocamera, schermo, una chiamata o un video in finestra; mai scaricate se ci hai scritto. Una scheda scaricata torna allo stesso punto della pagina, con Indietro e Avanti.
