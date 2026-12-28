@@ -6,6 +6,7 @@
 //! Nothing here is loaded until it is asked for.
 
 use crate::vault::{self, site, Login};
+use base64::{engine::Engine, prelude::BASE64_STANDARD_NO_PAD};
 use std::{
     ffi::{c_char, c_void, CString},
     fs,
@@ -130,19 +131,9 @@ fn aes(key: &[u8], closed: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Both alphabets, with or without padding; what is not a letter of either is skipped.
+/// Both alphabets, with or without padding; nothing when it is something else.
 fn base64(s: &str) -> Vec<u8> {
-    let (mut out, mut bits, mut n) = (Vec::with_capacity(s.len() * 3 / 4), 0u32, 0);
-    for c in s.bytes() {
-        let v = match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' | b'-' => 62, b'/' | b'_' => 63, _ => continue };
-        bits = bits << 6 | v as u32;
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            out.push((bits >> n) as u8);
-        }
-    }
-    out
+    BASE64_STANDARD_NO_PAD.decode(s.trim_end_matches('=').replace('-', "+").replace('_', "/")).unwrap_or_default()
 }
 
 // ---- The SQLite that comes with Windows ----
@@ -351,7 +342,7 @@ mod tests {
     fn base64_in_both_alphabets() {
         assert_eq!(base64("SGFzdHk="), b"Hasty");
         assert_eq!((base64("-_8"), base64("+/8=")), (vec![0xfb, 0xff], vec![0xfb, 0xff]));
-        assert!(base64("").is_empty());
+        assert!(base64("").is_empty() && base64("non è base64").is_empty());
     }
 
     #[test]

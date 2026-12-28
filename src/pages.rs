@@ -275,7 +275,7 @@ pub fn welcome(s: &Settings, found: &[Offer]) -> (String, String) {
     b += "<h2>Le tue password</h2><p>Hasty le copia dal browser che usavi, e poi le scrive da solo nei siti.</p><div class=\"acts\"><a class=\"button main\" href=\"hasty://importa/\">Importa password</a></div><p class=\"soft\">Puoi saltare questo passo e farlo dopo, dalle Impostazioni.</p>";
     b += &engines(s);
     b += "<div class=\"acts\"><button data-a=\"welcome-done\">Inizia a navigare</button><a href=\"hasty://aiuto/\">Aiuto e scorciatoie</a></div>";
-    b += "<h2>Che cosa cambia rispetto a prima</h2><p><b>Il numero nella barra</b> è la memoria che il browser sta usando. Un clic mostra da dove viene.</p><p><b>Le schede che non guardi</b> si fermano da sole e si ricaricano quando ci torni.</p><p><b>La pubblicità</b> delle grandi reti è bloccata. Se un sito non va, lo escludi dalle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p>";
+    b += "<h2>Che cosa cambia rispetto a prima</h2><p><b>Il numero nella barra</b> è la memoria che il browser sta usando. Un clic mostra da dove viene.</p><p><b>Le schede che non guardi</b> si fermano da sole e si ricaricano quando ci torni.</p><p><b>La pubblicità</b> e i tracciatori sono bloccati. Se un sito non va, lo escludi con un clic sullo scudo nella barra.</p>";
     wrap("benvenuto", "Benvenuto", &b)
 }
 

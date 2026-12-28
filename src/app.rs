@@ -52,10 +52,10 @@ pub enum Later { Do(Cmd), Close(u32), Leave, Notify(u32, engine::Question), Engi
 const WM_LATER: u32 = WM_APP + 1;
 /// The screen is ready for the next step of what moves.
 const WM_FRAME: u32 = WM_APP + 2;
-/// The blocker's lists are here.
-const WM_LISTS: u32 = WM_APP + 4;
 /// The search engine has answered.
 const WM_OFFERS: u32 = WM_APP + 3;
+/// The blocker's lists are here.
+const WM_LISTS: u32 = WM_APP + 4;
 const SAVE: usize = 1;
 const TICK: usize = 2;
 const LEAVE: usize = 3;
@@ -1622,7 +1622,10 @@ impl App {
         let said = shield::check(self.lists.borrow().as_ref(), url, if from.starts_with("http") { from } else { &page }, kind);
         if said != Verdict::Pass {
             if let Some((_, true)) = self.tab(id, |t| t.refused += 1) {
-                self.redraw();
+                // Only its number: a page may have hundreds refused while it loads.
+                if let Some(r) = self.layout.borrow().rect(Hit::Shield) {
+                    let _ = unsafe { InvalidateRect(Some(self.hwnd), Some(&r.win()), false) };
+                }
             }
         }
         said
@@ -1630,9 +1633,9 @@ impl App {
 
     fn look_for_lists(&self) {
         if self.settings.borrow().block_ads {
-            self.looked_for.set(Instant::now());
+            let last = self.looked_for.replace(Instant::now()).elapsed();
             // Beside `profili`: every profile reads the same.
-            shield::start(self.store.dir.join("../../filtri"), self.lists.borrow().is_some(), self.hwnd, WM_LISTS, self.slot.clone());
+            shield::start(self.store.dir.join("../../filtri"), self.lists.borrow().is_some().then_some(last), self.hwnd, WM_LISTS, self.slot.clone());
         }
     }
 
@@ -2641,6 +2644,8 @@ impl App {
         *self.offers.borrow_mut() = Default::default();
         self.looked.borrow_mut().clear();
         *self.finished.borrow_mut() = Default::default();
+        // Thousands of addresses, read again when the bar is entered.
+        self.known.take();
     }
 
     /// Where the words in the bar lead.

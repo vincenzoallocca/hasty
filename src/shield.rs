@@ -205,9 +205,10 @@ pub use adblock::Engine as Lists;
 /// Where the thread leaves the lists for the window.
 pub type Slot = Arc<Mutex<Option<Engine>>>;
 
-/// Brings the lists to `slot` and posts `message`: those kept, unless the window `has` them, and
-/// then new ones if a day has gone by. Without Internet the old ones go on, and it is tried again.
-pub fn start(dir: PathBuf, has: bool, hwnd: HWND, message: u32, slot: Slot) {
+/// Brings the lists to `slot` and posts `message`: those kept, unless the window looked for them
+/// `last` ago and they are the same, and then new ones if a day has gone by. Without Internet the
+/// old ones go on, and it is tried again.
+pub fn start(dir: PathBuf, last: Option<Duration>, hwnd: HWND, message: u32, slot: Slot) {
     let to = hwnd.0 as isize;
     std::thread::spawn(move || {
         let give = |e| {
@@ -215,9 +216,11 @@ pub fn start(dir: PathBuf, has: bool, hwnd: HWND, message: u32, slot: Slot) {
             let _ = unsafe { PostMessageW(Some(HWND(to as _)), message, WPARAM(0), LPARAM(0)) };
         };
         let file = dir.join("blocco.dat");
-        let kept = has || load(&file).map(give).is_some();
-        let fresh = fs::metadata(&file).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < DAY));
-        if kept && fresh {
+        let age = fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        // Another window may have brought newer ones since.
+        let same = last.is_some_and(|last| age.is_none_or(|age| age >= last));
+        let kept = same || load(&file).map(give).is_some();
+        if kept && age.is_some_and(|age| age < DAY) {
             return;
         }
         if kept {

@@ -128,7 +128,12 @@ impl Store {
     }
 
     pub fn save<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
-        write_whole(&self.dir.join(name), &serde_json::to_vec_pretty(value)?)
+        let (path, text) = (self.dir.join(name), serde_json::to_vec_pretty(value)?);
+        // Moving the window or going back to a tab asks for it often: the same words need no wait for the disk.
+        if fs::read(&path).is_ok_and(|old| old == text) {
+            return Ok(());
+        }
+        write_whole(&path, &text)
     }
 
     pub fn add_visit(&self, page: &Page) -> io::Result<()> {
