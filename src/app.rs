@@ -217,6 +217,8 @@ pub struct App {
     /// The last answer taken, and the words last looked at.
     offers: RefCell<(String, Vec<String>)>,
     looked: RefCell<String>,
+    /// The name finished in the bar: whole, as far as it was written, and where it leads.
+    finished: RefCell<(String, String, String)>,
     /// The last page taken out of the bookmarks (true) or the history, and its place, for one undo.
     removed: RefCell<Option<(bool, usize, Page)>>,
     /// A login just sent from a tab, until it is known whether it went through.
@@ -352,7 +354,7 @@ pub fn run(args: Args) -> Result<()> {
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
             hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
-            known: Default::default(), words: Default::default(), drop: Default::default(), asker: Default::default(), answer: Default::default(), offers: Default::default(), looked: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
+            known: Default::default(), words: Default::default(), drop: Default::default(), asker: Default::default(), answer: Default::default(), offers: Default::default(), looked: Default::default(), finished: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
 
@@ -2362,15 +2364,45 @@ impl App {
         String::from_utf16_lossy(&text[..n])
     }
 
+    /// What the hand wrote, without the end the bar added.
+    fn written(&self) -> String {
+        let (typed, done) = (self.typed(), self.finished.borrow());
+        if !typed.is_empty() && typed == done.0 { done.1.clone() } else { typed }
+    }
+
+    /// Adds the rest of a known site's name, selected: the next letter writes over it.
+    fn finish(&self, typed: &str) {
+        let (mut from, mut to) = (0u32, 0u32);
+        unsafe { SendMessageW(self.edit, EM_GETSEL, Some(WPARAM(&mut from as *mut _ as usize)), Some(LPARAM(&mut to as *mut _ as isize))) };
+        let end = typed.encode_utf16().count();
+        let more = rules::finish(&self.known.borrow(), typed).map(|(rest, site)| (rest.to_string(), site.to_string()));
+        let Some((rest, site)) = more.filter(|_| from == to && to as usize == end) else { return };
+        // Before the text: changing it calls back here.
+        *self.finished.borrow_mut() = (format!("{typed}{rest}"), typed.to_string(), format!("https://{site}/"));
+        let text = HSTRING::from(rest);
+        unsafe {
+            SendMessageW(self.edit, EM_REPLACESEL, Some(WPARAM(0)), Some(LPARAM(text.as_ptr() as isize)));
+            SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(end)), Some(LPARAM(-1)));
+        }
+    }
+
     fn suggest(&self) {
         let (typed, list) = (self.typed(), self.drop.borrow().clone());
+        if !typed.is_empty() && self.finished.borrow().0 == typed {
+            return;
+        }
         // An arrow key put this text there: the list it came from stays.
         if list.as_ref().is_some_and(|l| engine::chosen(l) == typed && !typed.is_empty()) {
             return;
         }
         self.list(&typed);
         // The same words come again when the list opens: they are asked about once.
-        if self.looked.replace(typed.clone()) != typed {
+        let before = self.looked.replace(typed.clone());
+        if before != typed {
+            // Only while writing on: what was just taken away does not come back.
+            if typed.starts_with(&before) {
+                self.finish(&typed);
+            }
             let _ = unsafe { KillTimer(Some(self.hwnd), ASK) };
             if self.ask_at(&typed).is_some() {
                 unsafe { SetTimer(Some(self.hwnd), ASK, 150, None) };
@@ -2394,7 +2426,7 @@ impl App {
 
     /// The hand has stopped for a moment: the engine is asked about the words in the bar.
     fn ask(&self) {
-        let typed = self.typed();
+        let typed = self.written();
         // Words picked from the list are not a question.
         if !self.editing.get() || *self.looked.borrow() != typed {
             return;
@@ -2408,7 +2440,7 @@ impl App {
     fn take_offers(&self) {
         let got = std::mem::take(&mut *self.answer.lock().unwrap());
         // Late answers, for words that are no longer there, would move the list under the hand.
-        if !self.editing.get() || got.0.is_empty() || got.0 != self.typed() {
+        if !self.editing.get() || got.0.is_empty() || got.0 != self.written() {
             return;
         }
         let typed = got.0.trim().to_string();
@@ -2429,16 +2461,23 @@ impl App {
         *self.asker.borrow_mut() = None;
         *self.offers.borrow_mut() = Default::default();
         self.looked.borrow_mut().clear();
+        *self.finished.borrow_mut() = Default::default();
+    }
+
+    /// Where the words in the bar lead.
+    fn target(&self) -> Option<String> {
+        let (typed, done) = (self.typed(), self.finished.borrow());
+        if !typed.is_empty() && typed == done.0 { Some(done.2.clone()) } else { self.resolve(&typed) }
     }
 
     fn enter(&self) {
-        if let Some(url) = self.resolve(&self.typed()) {
+        if let Some(url) = self.target() {
             self.go(&url);
         }
     }
 
     fn enter_beside(&self) {
-        if let Some(url) = self.resolve(&self.typed()) {
+        if let Some(url) = self.target() {
             self.new_tab(&url, self.active.get() + 1);
         }
     }

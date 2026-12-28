@@ -33,13 +33,18 @@ const port = site.address().port, base = `http://127.0.0.1:${port}`, other = `ht
 
 const parts = {
   async offers() {
-    const past = [['https://www.google.com/search?q=zuppa+di+zqxw&sca=1', 'zuppa di zqxw - Cerca con Google'], [`${base}/zqxpagina`, 'zqxpagina']], keep = on => {
+    const past = [['https://www.google.com/search?q=zuppa+di+zqxw&sca=1', 'zuppa di zqxw - Cerca con Google'], [`${base}/zqxpagina`, 'zqxpagina'], ['https://www.wqxsito.example/uno', 'uno'], ['https://www.wqxsito.example/due', 'due'], ['https://wqxaltro.example/', 'altro']], keep = on => {
       mkdirSync(join(b.data, 'profili/Principale'), { recursive: true }); writeFileSync(b.file('impostazioni.json'), JSON.stringify({ import_seen: true, welcome: false, suggest: on }));
       writeFileSync(b.file('history.jsonl'), past.map(([url, title]) => JSON.stringify({ url, title, at: 1 }) + '\n').join('')); };
     const list = (want, ms) => until(async () => { const l = await b.offered(); return want(l) && l; }, ms);
     keep(false); await b.start([`${base}/a`]); await b.tabsAre('*a');
     await b.letters('zuppa'); check('a past search comes back as its words', (await list(l => l.length, 4000))?.join() === 'zuppa di zqxw', await b.offered());
     await b.letters('zqx'); check('…beside the pages seen', (await list(l => l.length === 2, 4000))?.some(l => l.endsWith('/zqxpagina')), await b.offered());
+    const bar = await b.edit(), sel = () => b.ps(`$v=[long][H]::SendMessage([IntPtr]${bar},0xB0,[IntPtr]::Zero,[IntPtr]::Zero); "$($v -band 0xffff)-$($v -shr 16)"`);
+    await b.letters('wqx'); check('a known site is finished in the bar, the one seen most', await until(async () => await b.bar() === 'wqxsito.example', 3000), await b.bar()); check('…with the added part selected', await sel() === '3-15', await sel());
+    await b.post(0x102, 'a'.charCodeAt(0), 1, bar); check('another letter changes it', await until(async () => await b.bar() === 'wqxaltro.example', 3000), await b.bar());
+    await b.post(0x102, 8, 1, bar); check('Backspace takes the added part away, for good', await until(async () => await b.bar() === 'wqxa', 3000) && (await wait(500), await b.bar()) === 'wqxa', await b.bar());
+    await b.letters('wqxs'); await wait(300); await b.key(13, 0, bar); check('Enter goes to the site as it was visited', await until(async () => (await b.bar()).startsWith('www.wqxsito.example'), 6000), await b.bar());
     await b.letters('meteo nap'); await wait(1500); check('with the setting off nothing is offered from outside', !(await b.offered()).length, await b.offered()); await b.stop();
     if (!await fetch('https://www.google.com/complete/search?client=firefox&q=meteo').then(r => r.ok, () => false)) return console.log('--   the engine\'s offers not tried: no network');
     b.fresh('offers-rete'); keep(true); await b.start([`${base}/a`]); await b.tabsAre('*a');

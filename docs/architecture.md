@@ -84,6 +84,8 @@ The list holds no password; one reaches the page only when its line is opened.
 
 The list under the bar is Windows' own (`IAutoComplete`); `rules::suggest` and `rules::blend` choose what is in it. Bookmarks, pages and past searches come from this computer at once. 150 ms after the last letter, `offers.rs` asks the chosen engine over WinHTTP, without cookies, and its answer joins the list if the words are still the same. Windows would sort the list by name, so each line carries an unseen sign for its place (`PLACE`). `rules::ask` decides what may be sent: never a whole address, a path, or anything with `@`.
 
+`rules::finish` completes the name of a known site in the bar itself, selected, only while the hand writes on. What was written is kept apart (`App::written`): the engine is never asked about the part that was added.
+
 The thread and its connection exist only while the bar is in use, and `winhttp.dll` is loaded at the first question, so a window at rest and the start cost what they did.
 
 ## Closing

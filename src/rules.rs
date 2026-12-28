@@ -130,6 +130,30 @@ pub fn suggest(known: &[(String, String)], typed: &str) -> Vec<String> {
     found.into_iter().take(8).map(|f| f.1.clone()).collect()
 }
 
+/// The known site whose name begins with `typed`: what is missing of the name, and the site as it
+/// was visited. The one with most pages seen wins, then the first.
+pub fn finish<'a>(known: &'a [(String, String)], typed: &str) -> Option<(&'a str, &'a str)> {
+    if typed.len() < 2 || typed.contains(['/', ':']) || typed.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut found: Vec<(&str, &str, usize)> = Vec::new();
+    for (address, _) in known {
+        let site = address.split(['/', '?', '#']).next().unwrap_or("");
+        let name = if typed.starts_with("www.") { site } else { site.strip_prefix("www.").unwrap_or(site) };
+        if name.len() <= typed.len() || !name.get(..typed.len()).is_some_and(|n| n.eq_ignore_ascii_case(typed)) {
+            continue;
+        }
+        if let Some(f) = found.iter_mut().find(|f| f.0 == name) {
+            f.2 += 1;
+        } else if resolve(site, "").is_some_and(|u| u.strip_prefix("https://") == Some(site)) {
+            // A single word searched before is not a site.
+            found.push((name, site, 1));
+        }
+    }
+    // Of equals `max_by_key` takes the last.
+    found.iter().rev().max_by_key(|f| f.2).map(|f| (&f.0[typed.len()..], f.1))
+}
+
 /// Where to ask how `typed` may go on, when it is a search. An address is its site's business only.
 pub fn ask(typed: &str, template: &str) -> Option<String> {
     let t = typed.trim();
@@ -433,6 +457,18 @@ mod tests {
         let many: Vec<_> = (0..8).map(|n| format!("m{n}")).collect();
         assert_eq!(blend(many.clone(), "x", &got), many);
         assert_eq!(blend(many, "me", &got), ["m0", "m1", "m2", "m3", "Meteo", "mela", "amen"]);
+    }
+
+    #[test]
+    fn a_known_site_is_finished() {
+        let known: Vec<_> = ["yoga.it", "www.youtube.com/a", "www.youtube.com/b", "youth", "http://yotta.it", "127.0.0.1", "localhost:3000", "città.it"].map(|u| (u.to_string(), String::new())).into();
+        assert_eq!(finish(&known, "yo"), Some(("utube.com", "www.youtube.com")), "the one seen most");
+        assert_eq!(finish(&known, "YOG"), Some(("a.it", "yoga.it")));
+        assert_eq!(finish(&known, "www.y"), Some(("outube.com", "www.youtube.com")));
+        assert_eq!(finish(&known, "cit"), Some(("tà.it", "città.it")));
+        for none in ["", "y", "ww", "yout ", "youtube.com", "youth", "yot", "ht", "12", "lo", "youtube.com/", "citt\u{e8}", "zz"] {
+            assert_eq!(finish(&known, none), None, "{none}");
+        }
     }
 
     #[test]

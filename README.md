@@ -29,7 +29,7 @@ Non si installa: i dati stanno in `%LOCALAPPDATA%\Hasty`, ed eliminando quella c
 ## Cosa fa
 
 - Schede: riordino, clic centrale per chiudere, menu con il tasto destro, elenco (`Ctrl+Maiusc+A`), riapertura, sessione ripresa all'avvio. Un link aperto con `Ctrl` o con la rotella resta dietro.
-- Barra unica per indirizzi e ricerche, con suggerimenti da preferiti, pagine viste, ricerche già fatte e motore di ricerca; il tasto destro ha anche “Incolla e vai”.
+- Barra unica per indirizzi e ricerche, con suggerimenti da preferiti, pagine viste, ricerche già fatte e motore di ricerca; il nome di un sito già visto si completa da solo mentre lo scrivi (`Canc` lo toglie). Il tasto destro ha anche “Incolla e vai”.
 - Al primo avvio, una pagina breve porta qui con un clic i preferiti di Chrome o Edge: legge solo i loro file dei preferiti e non li modifica.
 - Preferiti (importa ed esporta il file HTML di qualsiasi browser), cronologia giorno per giorno, download, stampa, strumenti di sviluppo. Quello che togli da un elenco si può rimettere subito.
 - L'ingrandimento (`Ctrl` con `+`, `-` e `0`) viene ricordato per ogni sito.

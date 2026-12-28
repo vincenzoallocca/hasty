@@ -2,8 +2,8 @@
 1 ICON "assets/hasty.ico"
 1 24 "assets/app.manifest"
 1 VERSIONINFO
-FILEVERSION 0,1,2,0
-PRODUCTVERSION 0,1,2,0
+FILEVERSION 0,1,3,0
+PRODUCTVERSION 0,1,3,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -11,8 +11,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Hasty"
       VALUE "ProductName", "Hasty"
-      VALUE "FileVersion", "0.1.2"
-      VALUE "ProductVersion", "0.1.2"
+      VALUE "FileVersion", "0.1.3"
+      VALUE "ProductVersion", "0.1.3"
     END
   END
   BLOCK "VarFileInfo"
