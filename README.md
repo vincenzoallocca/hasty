@@ -1,6 +1,6 @@
-<p align="center">
+<h1 align="center">
   <img src="docs/img/banner.png" alt="Hasty, il browser per Windows 11 pensato per i PC con poca memoria" width="100%">
-</p>
+</h1>
 
 <p align="center">
   <a href="https://github.com/vincenzoallocca/hasty/releases/latest"><img src="https://img.shields.io/github/v/release/vincenzoallocca/hasty?label=versione&color=d4200a&style=flat-square" alt="Ultima versione"></a>
@@ -11,10 +11,12 @@
 
 <p align="center">
   <a href="https://github.com/vincenzoallocca/hasty/releases/latest"><b>Scarica</b></a> ·
-  <a href="#cosa-fa">Cosa fa</a> ·
+  <a href="#avvio">Avvio</a> ·
   <a href="#quanta-memoria-usa">Memoria</a> ·
+  <a href="#cosa-fa">Cosa fa</a> ·
   <a href="#privacy">Privacy</a> ·
   <a href="#limiti">Limiti</a> ·
+  <a href="#aiuto-e-segnalazioni">Aiuto</a> ·
   <a href="#sviluppo">Sviluppo</a>
 </p>
 
@@ -27,6 +29,8 @@ Hasty è una finestra nativa scritta in Rust intorno a WebView2, il motore web c
 
 ## Avvio
 
+Serve Windows 11 a 64 bit. Il motore web, WebView2, c'è già. Windows 10 dovrebbe andare, ma non è provato.
+
 1. Scarica `hasty.exe` dall'[ultima versione](https://github.com/vincenzoallocca/hasty/releases/latest).
 2. Aprilo. Il file non è firmato, quindi Windows può mostrare un avviso.
 3. Per controllare che sia l'originale, confronta la sua impronta con quella pubblicata accanto al file:
@@ -38,6 +42,44 @@ Get-FileHash hasty.exe
 **Per aggiornare**, chiudi Hasty e sostituisci il file: i tuoi dati restano.
 
 **Per toglierlo**, elimina l'EXE e la cartella `%LOCALAPPDATA%\Hasty`. Se lo avevi messo fra i browser di Windows, toglilo prima dalle Impostazioni di Hasty.
+
+## Quanta memoria usa
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/memoria-scuro.svg">
+  <img src="docs/img/memoria-chiaro.svg" alt="Memoria usata in MB. Finestra vuota: Hasty 143, Chrome 358. Quattro pagine aperte: Hasty 390, Chrome 406. Le stesse quattro schede riaperte: Hasty 202, Chrome non misurato." width="100%">
+</picture>
+
+**Appena aperto usa il 60% in meno di Chrome.** Con le pagine aperte la differenza è piccola, perché il motore è lo stesso. Il guadagno torna quando riapri la sessione: Hasty carica solo la scheda che guardi, e le altre aspettano.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/finestra-scuro.svg">
+  <img src="docs/img/finestra-chiaro.svg" alt="Memoria di Hasty 0.1.4 in MB. La finestra ne usa sempre 4. In totale, con il motore web: 140 con la finestra vuota, 391 con quattro pagine, 207 riaprendo le stesse quattro schede." width="100%">
+</picture>
+
+<details>
+<summary><b>I numeri in tabella, e come sono stati misurati</b></summary>
+
+<br>
+
+| Memoria privata | Hasty, 26 dicembre | Chrome, 26 dicembre | Hasty 0.1.4, 29 dicembre |
+|---|---:|---:|---:|
+| Finestra vuota | 143 MB | 358 MB | 140 MB |
+| 4 pagine aperte | 390 MB | 406 MB | 391 MB |
+| Le stesse 4 schede, riaperte | 202 MB | non misurato | 207 MB |
+
+- **Dove:** un PC con Windows 11 e 8 GB, profili nuovi, le stesse quattro pagine.
+- **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme.
+- **Quanto è preciso:** ripetendo la stessa misura il totale cambia fino a circa il 6%.
+- **Sospendere le schede** le ferma, ma da solo libera pochi megabyte: il guadagno viene da quelle scaricate o non ancora caricate.
+
+Per rifare la misura con il tuo EXE:
+
+```powershell
+powershell -File tests\memory.ps1 -Kind hasty -Exe hasty.exe
+```
+
+</details>
 
 ## Cosa fa
 
@@ -65,7 +107,7 @@ Una finestra privata è rosso scuro in entrambi i temi, così non la confondi co
 
 ### Tutto il resto
 
-| | |
+| Che cosa | Come funziona |
 |---|---|
 | **Schede** | Riordino, chiusura con il clic centrale, menu con il tasto destro, elenco (`Ctrl+Maiusc+A`), riapertura, sessione ripresa all'avvio. Un link aperto con `Ctrl` o con la rotella resta dietro. |
 | **Password** | Le salva, le scrive da solo nei siti, le cerchi e le modifichi nella pagina Password. Si importano con un clic da Firefox e, dove il browser lo permette, da Chrome, Edge, Brave e Opera; altrimenti da un file CSV. |
@@ -91,30 +133,14 @@ Le scorciatoie sono quelle di Chrome ed Edge; `F1` apre l'aiuto con l'elenco com
 
 Schede e pulsanti hanno un nome per i lettori di schermo. La finestra segue i temi a contrasto e la dimensione del testo scelti in Windows.
 
-### Opzioni di avvio
+### Dalla riga di comando
 
-| Opzione | Effetto |
-|---|---|
-| `hasty.exe haste.it` | apre l'indirizzo, in una scheda della finestra già aperta se c'è |
-| `--private` | finestra privata |
-| `--profile=Lavoro` | un altro profilo, con cookie e preferiti suoi |
-| `--data=D:\cartella` | un'altra cartella per i dati |
-
-## Quanta memoria usa
-
-Memoria privata di tutti i processi, con profili nuovi e le stesse quattro pagine, su un PC con Windows 11 e 8 GB. Misure del 26 dicembre 2026.
-
-| | Hasty | Chrome |
-|---|---:|---:|
-| Finestra vuota | **143 MB** | 358 MB |
-| 4 pagine aperte | **390 MB** | 406 MB |
-| Riaperto con le stesse 4 schede | **202 MB** | non misurato |
-
-La 0.1.4, rimisurata il 29 dicembre, dà 140, 391 e 207 MB.
-
-Con le pagine aperte pesa quasi quanto Chrome, perché il motore è lo stesso. Il guadagno sta nelle schede non ancora caricate e in quelle scaricate. Sospenderle le ferma, ma da solo libera pochi megabyte.
-
-Per rifare la misura: `tests\memory.ps1`.
+```powershell
+.\hasty.exe haste.it            # apre l'indirizzo, in una scheda della finestra già aperta se c'è
+.\hasty.exe --private           # finestra privata
+.\hasty.exe --profile=Lavoro    # un altro profilo, con cookie e preferiti suoi
+.\hasty.exe --data=D:\cartella  # un'altra cartella per i dati
+```
 
 ## Privacy
 
@@ -147,6 +173,14 @@ Per rifare la misura: `tests\memory.ps1`.
 - **I lettori di schermo** trovano nomi, stati e comandi di schede e pulsanti e il nome del campo dell'indirizzo (provato con UI Automation); nessuno ha ancora usato la finestra ascoltandola.
 
 </details>
+
+## Aiuto e segnalazioni
+
+- **Dentro Hasty:** `F1` apre le risposte alle domande più comuni e tutte le scorciatoie.
+- **Qualcosa non va?** [Apri una segnalazione](https://github.com/vincenzoallocca/hasty/issues/new) con il sito, che cosa è successo e la versione di Hasty (tasto destro sul file, Proprietà, Dettagli). Le segnalazioni sono pubbliche: non scrivere password o altri dati personali.
+- **Vuoi proporre una modifica?** Apri prima una segnalazione, così se ne parla prima di scrivere il codice.
+
+Hasty è creato e mantenuto da [Vincenzo Allocca](https://github.com/vincenzoallocca).
 
 ## Sviluppo
 
