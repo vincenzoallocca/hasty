@@ -18,6 +18,10 @@ function Say($what) {
 if ($Kind -eq "hasty") {
   # As on every day but the first, when a page of welcome opens.
   $own = New-Item -ItemType Directory "$data\profili\Principale"; Set-Content "$own\impostazioni.json" '{"welcome":false}'
+  # The first start takes the lists of the ad blocker from the network, and reads them.
+  $p = Start-Process $Exe "--data=$data" -PassThru; for ($i = 0; $i -lt 60 -and -not (Test-Path "$data\filtri\blocco.dat"); $i++) { Start-Sleep 1 }
+  if (-not (Test-Path "$data\filtri\blocco.dat")) { Write-Warning "without the lists of the ad blocker" }
+  Start-Sleep 2; [void]$p.CloseMainWindow(); [void]$p.WaitForExit(5000); Start-Sleep 2
   $p = Start-Process $Exe "--data=$data" -PassThru; Start-Sleep 3; Say "empty window"
   $h = (Get-Process -Id $p.Id).MainWindowHandle; $e = [M]::FindWindowEx($h, [IntPtr]::Zero, "Edit", $null)
   $first = $true

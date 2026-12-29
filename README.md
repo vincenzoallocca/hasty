@@ -47,14 +47,14 @@ Get-FileHash hasty.exe
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/memoria-scuro.svg">
-  <img src="docs/img/memoria-chiaro.svg" alt="Memoria usata in MB. Finestra vuota: Hasty 141, Chrome 387. Quattro pagine aperte: Hasty 392, Chrome 398. Le stesse quattro schede riaperte: Hasty 192, Chrome 464." width="100%">
+  <img src="docs/img/memoria-chiaro.svg" alt="Memoria usata in MB. Finestra vuota: Hasty 145, Chrome 386. Quattro pagine aperte: Hasty 415, Chrome 420. Le stesse quattro schede riaperte: Hasty 209, Chrome 456." width="100%">
 </picture>
 
-**Appena aperto, e quando riapri le schede di ieri, usa circa il 60% in meno di Chrome.** Riaprendo la sessione Hasty carica solo la scheda che guardi, e le altre aspettano; Chrome le ricarica tutte. Con le stesse pagine aperte i due si equivalgono, perché il motore è lo stesso.
+**Appena aperto, e quando riapri le schede di ieri, usa meno della metà della memoria di Chrome.** Riaprendo la sessione Hasty carica solo la scheda che guardi, e le altre aspettano; Chrome le ricarica tutte. Con le stesse pagine aperte i due si equivalgono, perché il motore è lo stesso.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/finestra-scuro.svg">
-  <img src="docs/img/finestra-chiaro.svg" alt="Memoria di Hasty 0.1.4 in MB. La finestra ne usa sempre 4. In totale, con il motore web: 141 con la finestra vuota, 392 con quattro pagine, 192 riaprendo le stesse quattro schede." width="100%">
+  <img src="docs/img/finestra-chiaro.svg" alt="Memoria di Hasty 0.1.5 in MB. La finestra ne usa fra 10 e 13. In totale, con il motore web: 145 con la finestra vuota, 415 con quattro pagine, 209 riaprendo le stesse quattro schede." width="100%">
 </picture>
 
 <details>
@@ -62,15 +62,15 @@ Get-FileHash hasty.exe
 
 <br>
 
-| Memoria privata, media (minimo–massimo) | Hasty 0.1.4 | Chrome 159 |
+| Memoria privata, media (minimo–massimo) | Hasty 0.1.5 | Chrome 159 |
 |---|---:|---:|
-| Finestra vuota | 141 MB (140–143) | 387 MB (382–393) |
-| 4 pagine aperte | 392 MB (385–403) | 398 MB (374–409) |
-| Le stesse 4 schede, riaperte | 192 MB (172–207) | 464 MB (438–485) |
+| Finestra vuota | 145 MB (144–147) | 386 MB (383–390) |
+| 4 pagine aperte | 415 MB (412–418) | 420 MB (414–427) |
+| Le stesse 4 schede, riaperte | 209 MB (206–214) | 456 MB (441–472) |
 
 - **Dove:** un PC con Windows 11 e 8 GB, 29 dicembre 2026. Tre misure, con i due browser affiancati, profili nuovi e le stesse quattro pagine.
-- **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme.
-- **Chrome** è misurato come arriva, con le estensioni che Google include. Spegnendole, in una sola misura, ha usato 307, 404 e 415 MB.
+- **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme, con il blocco della pubblicità acceso e le liste già scaricate. La parte della finestra viene da altre tre misure uguali.
+- **Chrome** è misurato come arriva, con le estensioni che Google include. Spegnendole, in una sola misura di prima della 0.1.5, ha usato 307, 404 e 415 MB.
 - **Sospendere le schede** le ferma, ma da solo libera pochi megabyte: il guadagno viene da quelle scaricate o non ancora caricate.
 
 Per rifare la misura:
@@ -148,13 +148,14 @@ Schede e pulsanti hanno un nome per i lettori di schermo. La finestra segue i te
 - **Nessun account, nessuna sincronizzazione, nessuna telemetria di Hasty.** I dati stanno in `%LOCALAPPDATA%\Hasty`.
 - **Suggerimenti:** le parole scritte nella barra vanno al motore di ricerca scelto, senza cookie. Un indirizzo completo non viene inviato, e la funzione si spegne dalle Impostazioni.
 - **Finestre private:** niente cronologia, cookie o dati su disco, e nessun suggerimento chiesto al motore di ricerca. I file scaricati restano.
+- **Blocco della pubblicità:** una volta al giorno Hasty scarica le liste dai siti di EasyList, Adblock Plus e uBlock Origin, senza dire quali pagine apri.
 - **Password:** restano sul PC, chiuse con il tuo account di Windows. Il file non si apre su un altro PC o con un altro account.
 
 ## Limiti
 
 - **Solo in italiano, solo Windows x64.** L'EXE non è firmato.
 - **Niente estensioni.** Il motore può caricarle, ma senza pulsanti né finestre, e le ignora nelle finestre private.
-- **Nessun blocco ferma tutto.** Al primo avvio, finché le liste non arrivano, valgono solo le cento reti più grandi. Le regole che riscrivono il codice o le intestazioni delle pagine, o ripuliscono gli indirizzi, non sono applicate. YouTube cambia spesso: un annuncio può tornare finché le liste non si aggiornano, e aprendo una playlist il primo video può farsi aspettare circa 6 secondi. Acceso, il blocco costa circa 10 MB di memoria in tutto, non compresi nel confronto qui sopra.
+- **Nessun blocco ferma tutto.** Al primo avvio, finché le liste non arrivano, valgono solo le cento reti più grandi. Le regole che riscrivono il codice o le intestazioni delle pagine, o ripuliscono gli indirizzi, non sono applicate. YouTube cambia spesso: un annuncio può tornare finché le liste non si aggiornano, e aprendo una playlist il primo video può farsi aspettare circa 6 secondi. Acceso, il blocco aggiunge fra 6 e 17 MB di memoria, già compresi nel confronto qui sopra.
 - **Chi usa il tuo account di Windows già aperto** può leggere le password salvate: Hasty non chiede il PIN prima di mostrarle.
 
 <details>
