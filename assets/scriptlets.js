@@ -222,10 +222,11 @@ T['spoof-css']=(sel,...a)=>{const p=new Map;for(let i=0;i<a.length;i+=2)p.set(a[
 // The first film of YouTube comes with its ads. Once they are taken away its server still keeps the film
 // back for most of their length. Asked for once more, as one that has no ads, it is given at once. Only
 // when the player stands still, and never for a live film or a list of films, which would lose their place.
-T['hasty-youtube']=()=>{let mine=false;wrap(JSON,'stringify',(f,me,a)=>{const c=mine&&a[0]&&a[0].context&&a[0].playbackContext&&a[0].playbackContext.contentPlaybackContext;if(c){mine=false;c.isInlinePlaybackNoAd=true}return Reflect.apply(f,me,a)});
-  const born=Date.now(),look=setInterval(()=>{try{const p=D.getElementById('movie_player');if(Date.now()-born>15000||/[?&]list=/.test(location.search))return clearInterval(look);if(!p||!p.loadVideoById)return;const r=p.getPlayerResponse(),d=r&&r.videoDetails,s=p.getProgressState();if(!d||!s)return;
-    const from=r.playerConfig&&r.playerConfig.playbackStartConfig&&r.playerConfig.playbackStartConfig.startSeconds||0;if(d.isLive||s.current>from+.1)return clearInterval(look);if(!p.getPlayerStateObject().isBuffering||s.loaded!==0)return;
-    clearInterval(look);mine=true;setTimeout(()=>{mine=false},3000);p.loadVideoById(d.videoId,from)}catch(_){}},30)};
+// Now and then the server keeps it back all the same: it is asked a second time, and no more.
+T['hasty-youtube']=()=>{let mine=false,left=2,next=0;wrap(JSON,'stringify',(f,me,a)=>{const c=mine&&a[0]&&a[0].context&&a[0].playbackContext&&a[0].playbackContext.contentPlaybackContext;if(c){mine=false;c.isInlinePlaybackNoAd=true}return Reflect.apply(f,me,a)});
+  const born=Date.now(),look=setInterval(()=>{try{const p=D.getElementById('movie_player');if(Date.now()-born>15000||/[?&]list=/.test(location.search))return clearInterval(look);if(!p||!p.loadVideoById)return;const r=p.getPlayerResponse(),d=r&&r.videoDetails,s=p.getProgressState();if(!d||!d.videoId||!s)return;
+    const from=r.playerConfig&&r.playerConfig.playbackStartConfig&&r.playerConfig.playbackStartConfig.startSeconds||0;if(d.isLive||s.current>from+.1)return clearInterval(look);if(!p.getPlayerStateObject().isBuffering||s.loaded!==0||Date.now()<next)return;
+    if(!--left)clearInterval(look);next=Date.now()+1200;mine=true;setTimeout(()=>{mine=false},3000);p.loadVideoById(d.videoId,from)}catch(_){}},30)};
 //@ any popads-dummy
 T['popads-dummy']=()=>{for(const k of ['PopAds','popns']){delete W[k];define(W,k,{value:{}})}};
 //@ any nofab fuckadblock.js-3.2.0

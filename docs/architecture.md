@@ -74,7 +74,7 @@ A list never brings code: it chooses among the scriptlets written here and gives
 
 Three things keep it light. Two lines out of three only refuse a whole host: `Hosts` keeps each as a number of 8 bytes, and the library is asked only what spares it or takes its place. A page gets only the scriptlets its rules name (`wanted`). And the script of a site is the same letter by letter each time: were it not, every frame would have it taken away and given again, 9 ms each. The library's table of public suffixes, 700 KB, is replaced by `assets/suffixes.bin` (`node assets/suffixes.mjs` writes it anew).
 
-YouTube is the lists' work but for one thing. Its server keeps a film back for most of the length of the ads it had planned, so a page without them stands still for some 6 seconds. `hasty-youtube` sees the player stand still and asks once more for the same film, as one without ads (`isInlinePlaybackNoAd`): it starts after 2. Emptying the first answer, or calling the player another (`clientScreen`), broke the film when tried on 29 December 2026.
+YouTube is the lists' work but for one thing. Its server keeps a film back for most of the length of the ads it had planned, so a page without them stands still for some 6 seconds. `hasty-youtube` sees the player stand still and asks once more for the same film, as one without ads (`isInlinePlaybackNoAd`): it starts after 2. Now and then the server waits all the same, so it is asked twice at most. Emptying the first answer, or calling the player another (`clientScreen`), broke the film when tried on 29 December 2026.
 
 Why not an extension: the engine ignores them in private windows and gives them no buttons. Off, the blocker loads, downloads and hears nothing.
 
