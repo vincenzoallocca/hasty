@@ -67,10 +67,14 @@ A download goes on after its tab is unloaded: the browser process owns it.
 `shield.rs` reads eight lists (EasyList, EasyPrivacy, EasyList Italy and five of uBlock Origin's) with Brave's `adblock` crate. A thread downloads them once a day, compiles them and keeps the result in `filtri/blocco.dat`, which the next start loads while the engine is starting. If one list does not come, the old set stays. Until the first set is there, `HOSTS` refuses the largest networks.
 
 1. **Requests.** `engine::guard` asks to hear of every script, picture, film and data request, not of style sheets and fonts. The engine waits for the answer, so `App::verdict` only looks: no disk, no network. A refused file that a site would break without is replaced by one of `assets/stubs.js`. Frames are refused as they start, windows as they are asked for.
-2. **Before a page begins**, `App::on_dress` gives the engine a script for that host: the scriptlets its rules ask for (`assets/scriptlets.js`) and what to hide (`assets/hide.js`). It is worked out once for each address and taken away with the page. The engine takes the script in its own time, so the request for the page waits until it has it (`App::hold`): from a fast site the page would begin without.
+2. **Before a page begins**, `App::on_dress` gives the engine a script for that host: the scriptlets its rules ask for (`assets/scriptlets.js`) and what to hide (`assets/hide.js`). It is worked out once for each address and taken away with the page. Asked for as the page starts, the script is there before the page's own. The page must not be held until the engine says so: the engine says it only once the page goes on, and neither would move.
 3. **While it grows**, `hide.js` says each new class and id once (`hasty:nomi`) and gets back the rules for every site that concern them: all of them would be tens of thousands. The answer is stopped before the page's own listeners.
 
 A list never brings code: it chooses among the scriptlets written here and gives them words. Those that change what a site answers obey only uBlock Origin's lists. Its rules that put code of their own in a page (`trusted-rpnt`) are ignored for this reason.
+
+Three things keep it light. Two lines out of three only refuse a whole host: `Hosts` keeps each as a number of 8 bytes, and the library is asked only what spares it or takes its place. A page gets only the scriptlets its rules name (`wanted`). And the script of a site is the same letter by letter each time: were it not, every frame would have it taken away and given again, 9 ms each. The library's table of public suffixes, 700 KB, is replaced by `assets/suffixes.bin` (`node assets/suffixes.mjs` writes it anew).
+
+YouTube is the lists' work but for one thing. Its server keeps a film back for most of the length of the ads it had planned, so a page without them stands still for some 6 seconds. `hasty-youtube` sees the player stand still and asks once more for the same film, as one without ads (`isInlinePlaybackNoAd`): it starts after 2. Emptying the first answer, or calling the player another (`clientScreen`), broke the film when tried on 29 December 2026.
 
 Why not an extension: the engine ignores them in private windows and gives them no buttons. Off, the blocker loads, downloads and hears nothing.
 
@@ -96,7 +100,7 @@ The list holds no password; one reaches the page only when its line is opened.
 
 The list under the bar is Windows' own (`IAutoComplete`); `rules::suggest` and `rules::blend` choose what is in it. Bookmarks, pages and past searches come from this computer at once. 150 ms after the last letter, `offers.rs` asks the chosen engine over WinHTTP, without cookies, and its answer joins the list if the words are still the same. Windows would sort the list by name, so each line carries an unseen sign for its place (`PLACE`). `rules::ask` decides what may be sent: never a whole address, a path, or anything with `@`.
 
-`rules::finish` completes the name of a known site in the bar itself, selected, only while the hand writes on. What was written is kept apart (`App::written`): the engine is never asked about the part that was added.
+`rules::finish` completes the name of a known site in the bar itself, selected, only at a letter written by hand (`App::write`): never after a paste, Backspace or Delete. Past searches are offered in the list but never completed. After a completion Ctrl+Z brings back what the bar held before the writing (`App::unwrite`). What was written is kept apart (`App::written`): the engine is never asked about the part that was added.
 
 The thread and its connection exist only while the bar is in use, and `winhttp.dll` is loaded at the first question, so a window at rest and the start cost what they did.
 

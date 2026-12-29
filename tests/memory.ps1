@@ -32,8 +32,13 @@ if ($Kind -eq "hasty") {
   [void]$p.CloseMainWindow(); [void]$p.WaitForExit(5000); Start-Sleep 2
   $p = Start-Process $Exe "--data=$data" -PassThru; Start-Sleep 12; Say "same session, reopened"
 } else {
-  $p = Start-Process $Exe "--user-data-dir=$data --no-first-run --no-default-browser-check about:blank" -PassThru; Start-Sleep 6; Say "empty window"
-  Start-Process $Exe ("--user-data-dir=$data " + ($urls -join " ")); Start-Sleep (12 + $Settle); Say "4 pages open"
+  $own = "--user-data-dir=$data --no-first-run --no-default-browser-check"
+  $p = Start-Process $Exe "$own about:blank" -PassThru; Start-Sleep 6; Say "empty window"
+  # Closed in between: the empty tab would be a fifth one.
+  [void]$p.CloseMainWindow(); [void]$p.WaitForExit(5000); Start-Sleep 2
+  $p = Start-Process $Exe ("$own " + ($urls -join " ")) -PassThru; Start-Sleep (12 + $Settle); Say "4 pages open"
+  [void]$p.CloseMainWindow(); [void]$p.WaitForExit(5000); Start-Sleep 2
+  $p = Start-Process $Exe "$own --restore-last-session" -PassThru; Start-Sleep 12; Say "same session, reopened"
 }
 [void]$p.CloseMainWindow(); Start-Sleep 3
 Ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

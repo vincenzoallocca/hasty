@@ -47,7 +47,7 @@ export class Browser {
 
   // ---- The engine ----
   async targets(type = 'page') { return (await (await fetch(`http://127.0.0.1:${this.port}/json`)).json()).filter(t => t.type === type); }
-  page(url, ms) { return until(async () => (await this.targets()).find(t => t.url.startsWith(url)), ms); }
+  page(url, ms) { return until(async () => (await this.targets().catch(() => [])).find(t => t.url.startsWith(url)), ms); }
   async talk(t) {
     const ws = new WebSocket(t.webSocketDebuggerUrl), calls = new Map(), heard = []; let n = 0;
     await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });

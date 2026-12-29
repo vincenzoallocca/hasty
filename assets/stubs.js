@@ -1,6 +1,6 @@
 // What a site gets in the place of a refused file, when it would break without one. Written for Hasty;
-// the names are the ones the lists use. Each begins with its kind and names, then the body. Files with sound or
-// film are not here: they are refused and the player goes on.
+// the names are the ones the lists use. Each begins with its kind and names, then the body. Those with sound or film are
+// empty: a tenth of a second of silence, a second of black.
 //@ js noop.js noopjs
 (()=>{})()
 //@ gif 1x1.gif 2x2.png 3x2.png 32x32.png 1x1-transparent.gif
@@ -19,6 +19,23 @@ R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
 <VAST version="4.0"></VAST>
 //@ xml noop-vmap1.xml noopvmap-1.0
 <vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0"></vmap:VMAP>
+//@ mp3 noop-0.1s.mp3 noopmp3-0.1s
+/+MYxAAAAANIAAAAAExBTUU0LjBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV/+MYxDsAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV/+MYxHYAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV/+MYxLEAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV
+//@ mp4 noop-1s.mp4 noopmp4-1s
+AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAALybW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAkF0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAAAAABAAAAAAG5bWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAQABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABZG1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAASRzdGJsAAAAwHN0c2QAAAAAAAAAAQAAALBhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABDExhdmMgbGlieDI2NAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAANmF2Y0MBZAAK/+EAGWdkAAqscgRewEQAAAMABAAAAwAIPEiWEYABAAZo6EOPLIv9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAFjgAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAEAAEAAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABRzdHN6AAAAAAAAAscAAAABAAAAFHN0Y28AAAAAAAAAAQAAAyIAAAA9dWR0YQAAADVtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAAhpbHN0AAAACGZyZWUAAALPbWRhdAAAAq8GBf//q9xF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjUgcjMyMjMgMDQ4MGNiMCAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjUgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0xNiBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTMzIG1lPXVtaCBzdWJtZT0xMCBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTI0IGNocm9tYV9tZT0xIHRyZWxsaXM9MiA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz04IGJfcHlyYW1pZD0yIGJfYWRhcHQ9MiBiX2JpYXM9MCBkaXJlY3Q9MyB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTEgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD02MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAQZYiBAAK//vfJ78Cm69vfgQ==
+//@ js doubleclick_instream_ad_status.js doubleclick.net/instream/ad_status.js
+(()=>{window.google_ad_status=1})()
+//@ js google-analytics_ga.js google-analytics.com/ga.js
+(()=>{const no=()=>{},run=f=>{if(typeof f==='function')try{f()}catch(_){}else if(Array.isArray(f)&&f[0]==='_link'&&typeof f[1]==='string')try{location.assign(f[1])}catch(_){}},t=new Proxy({},{get:(_,k)=>k==='_getLinkerUrl'?u=>u:no}),q=window._gaq;
+window._gaq={push:(...a)=>a.forEach(run),_createAsyncTracker:()=>t,_getAsyncTracker:()=>t};window._gat={_createTracker:()=>t,_getTracker:()=>t,_getTrackerByName:()=>t,_anonymizeIp:no};if(Array.isArray(q))q.forEach(run)})()
+//@ js google-analytics_cx_api.js google-analytics.com/cx/api.js
+(()=>{window.cxApi={chooseVariation:()=>0,getChosenVariation:()=>0,setAllowHash(){},setChosenVariation(){},setCookiePath(){},setDomainName(){}}})()
+//@ js outbrain-widget.js widgets.outbrain.com/outbrain.js
+(()=>{const no=()=>{};window.OBR={extern:new Proxy({},{get:()=>no})};window.OB_releaseVer='0'})()
+//@ js nobab2.js
+(()=>{const s=document.createElement('style');s.textContent='#babasbmsgx{display:none!important}';document.documentElement.append(s)})()
+//@ js amazon_ads.js amazon-adsystem.com/aax2/amzn_ads.js
+(()=>{const no=()=>{};window.amznads=new Proxy({},{get:(_,k)=>k==='getTokens'?()=>[]:/^doGetAdsAsync|^tryGetAdsAsync/.test(String(k))?(...a)=>{const f=a.find(x=>typeof x==='function');if(f)setTimeout(f,1)}:no});window.amzn_ads=no;window.aax_write=no;window.aax_render_ad=no})()
 //@ js prebid-ads.js
 (()=>{window.canRunAds=true;window.isAdBlockActive=false})()
 //@ js google-analytics_analytics.js google-analytics.com/analytics.js googletagmanager_gtm.js googletagmanager.com/gtm.js

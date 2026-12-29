@@ -115,8 +115,6 @@ struct Tab {
     refused: u32,
     /// The scripts its pages are given, and the engine's names for them once it has said them.
     dressed: Vec<(Rc<Dress>, Option<String>)>,
-    /// Pages and frames that wait for the engine to have those scripts.
-    held: Vec<engine::Held>,
 }
 
 impl Tab {
@@ -219,7 +217,7 @@ pub struct App {
     leaving: RefCell<Option<Leaving>>,
     later: RefCell<VecDeque<Later>>,
     /// Bookmarks and past pages, read when the bar is entered.
-    known: RefCell<Vec<(String, String)>>,
+    known: RefCell<Vec<(String, String, bool)>>,
     words: Arc<Mutex<Vec<String>>>,
     drop: RefCell<Option<IAutoCompleteDropDown>>,
     /// What asks the search engine: there only while the bar is in use.
@@ -230,6 +228,10 @@ pub struct App {
     looked: RefCell<String>,
     /// The name finished in the bar: whole, as far as it was written, and where it leads.
     finished: RefCell<(String, String, String)>,
+    /// A letter is being written by hand: nothing else in the bar is finished.
+    writing: Cell<bool>,
+    /// The bar as it was before the letters written in a row, and whether a name was finished since.
+    origin: RefCell<Option<(String, bool)>>,
     /// The last page taken out of the bookmarks (true) or the history, and its place, for one undo.
     removed: RefCell<Option<(bool, usize, Page)>>,
     /// A login just sent from a tab, until it is known whether it went through.
@@ -240,6 +242,8 @@ pub struct App {
     lists: RefCell<Option<shield::Lists>>,
     slot: shield::Slot,
     looked_for: Cell<Instant>,
+    /// The blocker was turned on from the bar, and the page waits for the lists.
+    relit: Cell<bool>,
     /// What the last addresses are given, so that it is worked out once.
     dresses: RefCell<HashMap<String, Rc<Dress>>>,
 }
@@ -369,9 +373,9 @@ pub fn run(args: Args) -> Result<()> {
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), lists: Default::default(), slot: Default::default(), looked_for: Cell::new(Instant::now()), dresses: Default::default(), placed: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), lists: Default::default(), slot: Default::default(), looked_for: Cell::new(Instant::now()), relit: Default::default(), dresses: Default::default(), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
-            known: Default::default(), words: Default::default(), drop: Default::default(), asker: Default::default(), answer: Default::default(), offers: Default::default(), looked: Default::default(), finished: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
+            known: Default::default(), words: Default::default(), drop: Default::default(), asker: Default::default(), answer: Default::default(), offers: Default::default(), looked: Default::default(), finished: Default::default(), writing: Default::default(), origin: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
 
@@ -641,7 +645,6 @@ impl App {
             let old = t.engine.replace((ctl.clone(), view.clone()));
             t.guarded = false;
             t.dressed.clear();
-            t.held.clear();
             // Typed while the tab was being made; a page's own window is already on its way.
             (t.pending.clone().or((!popup).then(|| t.page.url.clone())), old)
         }) else {
@@ -1647,6 +1650,20 @@ impl App {
         if new.is_some() && self.settings.borrow().block_ads {
             *self.lists.borrow_mut() = new;
             self.dresses.borrow_mut().clear();
+            self.dress_all();
+            // Later than this somebody may be writing in the page.
+            if self.relit.take() && self.looked_for.get().elapsed().as_secs() < 3 {
+                self.run(Cmd::Reload);
+            }
+        }
+    }
+
+    /// Gives the pages already open what they would get if they began now. Loaded again, a page
+    /// begins too soon for what is asked for only then.
+    fn dress_all(&self) {
+        let still: Vec<_> = self.tabs.borrow().iter().filter(|t| t.progress == 0).filter_map(|t| Some((t.id, t.engine.as_ref()?.1.clone(), t.page.url.clone()))).collect();
+        for (id, view, url) in still {
+            self.on_dress(id, &view, &url, true);
         }
     }
 
@@ -1716,20 +1733,6 @@ impl App {
         if let Some(name) = name.filter(|_| !kept.is_some_and(|k| k.0.is_some())) {
             engine::undress(view, &name);
         }
-        if !self.dressing(id) {
-            for page in self.tab(id, |t| std::mem::take(&mut t.held)).map_or(Vec::new(), |h| h.0) {
-                let _ = unsafe { page.Complete() };
-            }
-        }
-    }
-
-    /// The engine has not taken yet all the scripts tab `id` was given.
-    pub fn dressing(&self, id: u32) -> bool {
-        self.tab(id, |t| t.dressed.iter().any(|d| d.1.is_none())).is_some_and(|d| d.0)
-    }
-
-    pub fn hold(&self, id: u32, page: engine::Held) {
-        self.tab(id, |t| t.held.push(page));
     }
 
     /// A page asks what to hide: the names of classes and of ids seen in it, then the frames and
@@ -1778,7 +1781,11 @@ impl App {
         };
         self.redraw();
         if done.is_some() && web {
-            self.run(Cmd::Reload);
+            // Just turned on, the lists are still being read: the page is loaded again with them.
+            self.relit.set(self.settings.borrow().block_ads && self.lists.borrow().is_none());
+            if !self.relit.get() {
+                self.run(Cmd::Reload);
+            }
         }
     }
 
@@ -1941,6 +1948,9 @@ impl App {
             }
             self.guard();
             self.redraw();
+        }
+        if key == "block_ads" || key == "allow" {
+            self.dress_all();
         }
         saved.then(|| match key {
             _ if self.args.private => "Fatto. Vale finché questa finestra resta aperta.".into(),
@@ -2533,14 +2543,14 @@ impl App {
                 .map(|(p, past)| {
                     // A past search comes back as its words; its title would only add the engine's name.
                     if let Some(words) = rules::searched(&p.url).filter(|_| past) {
-                        return (words, String::new());
+                        return (words, String::new(), true);
                     }
                     // Shown short only when the short form leads back to the same place.
                     let short = rules::pretty(&p.url);
                     let same = self.resolve(short).is_some_and(|u| u.trim_end_matches('/') == p.url.trim_end_matches('/'));
-                    (if same { short } else { &p.url }.to_string(), p.title.clone())
+                    (if same { short } else { &p.url }.to_string(), p.title.clone(), false)
                 })
-                .filter(|(u, _)| have.insert(u.clone())).collect();
+                .filter(|(u, _, searched)| have.insert((u.clone(), *searched))).collect();
             *self.known.borrow_mut() = known;
         }
         unsafe {
@@ -2587,6 +2597,9 @@ impl App {
         let Some((rest, site)) = more.filter(|_| from == to && to as usize == end) else { return };
         // Before the text: changing it calls back here.
         *self.finished.borrow_mut() = (format!("{typed}{rest}"), typed.to_string(), format!("https://{site}/"));
+        if let Some(origin) = self.origin.borrow_mut().as_mut() {
+            origin.1 = true;
+        }
         let text = HSTRING::from(rest);
         unsafe {
             SendMessageW(self.edit, EM_REPLACESEL, Some(WPARAM(0)), Some(LPARAM(text.as_ptr() as isize)));
@@ -2594,7 +2607,39 @@ impl App {
         }
     }
 
+    /// Passes on a letter written by hand.
+    fn write(&self, letter: impl FnOnce() -> LRESULT) -> LRESULT {
+        if self.origin.borrow().is_none() {
+            let before = self.typed();
+            *self.origin.borrow_mut() = Some((before, false));
+        }
+        self.writing.set(true);
+        let done = letter();
+        self.writing.set(false);
+        done
+    }
+
+    /// Whether a name was finished since the bar was last changed other than by writing.
+    fn can_unwrite(&self) -> bool {
+        self.origin.borrow().as_ref().is_some_and(|o| o.1)
+    }
+
+    /// Windows' undo knows one step, and the part added by us is not one: what was there before
+    /// the writing comes back whole. Undoing again brings back what this took away.
+    fn unwrite(&self) {
+        let Some((before, _)) = self.origin.take() else { return };
+        let text = HSTRING::from(before);
+        unsafe {
+            SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            SendMessageW(self.edit, EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(text.as_ptr() as isize)));
+            SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+    }
+
     fn suggest(&self) {
+        if !self.writing.get() {
+            self.origin.take();
+        }
         let (typed, list) = (self.typed(), self.drop.borrow().clone());
         if !typed.is_empty() && self.finished.borrow().0 == typed {
             return;
@@ -2607,8 +2652,8 @@ impl App {
         // The same words come again when the list opens: they are asked about once.
         let before = self.looked.replace(typed.clone());
         if before != typed {
-            // Only while writing on: what was just taken away does not come back.
-            if typed.starts_with(&before) {
+            // Only while writing: what was pasted stays as it is, what was taken away does not come back.
+            if self.writing.get() {
                 self.finish(&typed);
             }
             let _ = unsafe { KillTimer(Some(self.hwnd), ASK) };
@@ -2672,6 +2717,7 @@ impl App {
         *self.finished.borrow_mut() = Default::default();
         // Thousands of addresses, read again when the bar is entered.
         self.known.take();
+        self.origin.take();
     }
 
     /// Where the words in the bar lead.
@@ -2826,6 +2872,18 @@ extern "system" fn address(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: u
             WM_SETTEXT if l.0 != 0 && placed(*(l.0 as *const u16)) => return DefSubclassProc(h, m, w, LPARAM(l.0 + 2)),
             // The beep of a single-line field.
             WM_CHAR | WM_SYSCHAR if w.0 == 13 || w.0 == 27 => return LRESULT(0),
+            // Ctrl+Z comes as a character.
+            WM_CHAR if w.0 == 26 && app().can_unwrite() => {
+                app().unwrite();
+                return LRESULT(0);
+            }
+            EM_UNDO | WM_UNDO if app().can_unwrite() => {
+                app().unwrite();
+                return LRESULT(1);
+            }
+            EM_CANUNDO if app().can_unwrite() => return LRESULT(1),
+            // Not the control characters: Backspace, Ctrl+V, Ctrl+X, and Ctrl+Backspace (127).
+            WM_CHAR if w.0 >= 32 && w.0 != 127 => return app().write(|| DefSubclassProc(h, m, w, l)),
             WM_CONTEXTMENU => {
                 app().field_menu(l);
                 return LRESULT(0);

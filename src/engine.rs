@@ -12,8 +12,6 @@ use windows::{
 pub type Env = ICoreWebView2Environment;
 pub type View = ICoreWebView2;
 pub type Controller = ICoreWebView2Controller;
-/// A page or a frame that has not been asked for yet: it is, once completed.
-pub type Held = ICoreWebView2Deferral;
 
 /// A page that asked for a new window, waiting for its tab.
 pub struct Opener(ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral);
@@ -285,12 +283,7 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
                 a.ResourceContext(&mut what)?;
                 // Sponsored links pass through these hosts: a page somebody opened is let through.
                 // Frames say DOCUMENT too; they are refused as they start (FrameNavigationStarting).
-                if what == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
-                    // From a fast site it would begin before the engine has its scripts.
-                    if app().dressing(id) {
-                        app().hold(id, a.GetDeferral()?);
-                    }
-                } else {
+                if what != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
                     let kind = WATCHED.iter().find(|k| k.0 == what).map_or("other", |k| k.1);
                     // A frame's own requests count as its own, not as the page's.
                     let from = text(|p| a.Request().and_then(|r| r.Headers()).and_then(|h| h.GetHeader(w!("Referer"), p)));
@@ -480,8 +473,7 @@ fn serve(env: &Env, args: &ICoreWebView2WebResourceRequestedEventArgs, url: &str
 
 /// What the blocker looks at. Style sheets and fonts are left to the engine: they are many, they hold
 /// the page up, and they are hardly ever ads.
-const WATCHED: [(COREWEBVIEW2_WEB_RESOURCE_CONTEXT, &str); 10] = [
-    (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, "document"),
+const WATCHED: [(COREWEBVIEW2_WEB_RESOURCE_CONTEXT, &str); 9] = [
     (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, "script"), (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, "image"),
     (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, "xmlhttprequest"), (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, "xmlhttprequest"),
     (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, "media"), (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING, "ping"),
@@ -505,6 +497,8 @@ pub fn guard(view: &View, on: bool) -> Result<()> {
 }
 
 /// Gives the pages to come a script; `App::on_dressed` hears the name it goes by, or that it was refused.
+/// Asked for as a page starts, it is there before the page's own. Never hold the page for that answer:
+/// the engine gives it only once the page goes on.
 pub fn wear(id: u32, view: &View, dress: std::rc::Rc<crate::shield::Dress>) -> Result<()> {
     let (v, js) = (view.clone(), HSTRING::from(&dress.script));
     unsafe {

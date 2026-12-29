@@ -110,8 +110,9 @@ pub fn pretty(url: &str) -> &str {
 }
 
 /// Known addresses that hold every word typed, in the address or the title; those whose
-/// address begins with the text come first. `known` is (address as shown, title).
-pub fn suggest(known: &[(String, String)], typed: &str) -> Vec<String> {
+/// address begins with the text come first. `known` is (address as shown, title, whether it is the
+/// words of a past search).
+pub fn suggest(known: &[(String, String, bool)], typed: &str) -> Vec<String> {
     let typed = typed.trim().to_lowercase();
     let words: Vec<&str> = typed.split_whitespace().collect();
     if words.is_empty() {
@@ -119,7 +120,7 @@ pub fn suggest(known: &[(String, String)], typed: &str) -> Vec<String> {
     }
     let mut found: Vec<(bool, &String)> = known
         .iter()
-        .filter_map(|(url, title)| {
+        .filter_map(|(url, title, _)| {
             let (u, t) = (url.to_lowercase(), title.to_lowercase());
             let first = u.strip_prefix("www.").unwrap_or(&u).starts_with(&typed);
             words.iter().all(|w| u.contains(w) || t.contains(w)).then_some((!first, url))
@@ -127,17 +128,25 @@ pub fn suggest(known: &[(String, String)], typed: &str) -> Vec<String> {
         .collect();
     // Stable: bookmarks, then the newest, stay in that order.
     found.sort_by_key(|f| f.0);
-    found.into_iter().take(8).map(|f| f.1.clone()).collect()
+    let mut out: Vec<String> = Vec::new();
+    for (_, url) in found {
+        // The same words may be both a site and a past search.
+        if out.len() < 8 && !out.contains(url) {
+            out.push(url.clone());
+        }
+    }
+    out
 }
 
 /// The known site whose name begins with `typed`: what is missing of the name, and the site as it
-/// was visited. The one with most pages seen wins, then the first.
-pub fn finish<'a>(known: &'a [(String, String)], typed: &str) -> Option<(&'a str, &'a str)> {
+/// was visited. The one with most pages seen wins, then the first. A past search is never a site,
+/// even when it looks like one (`package.json`).
+pub fn finish<'a>(known: &'a [(String, String, bool)], typed: &str) -> Option<(&'a str, &'a str)> {
     if typed.len() < 2 || typed.contains(['/', ':']) || typed.contains(char::is_whitespace) {
         return None;
     }
     let mut found: Vec<(&str, &str, usize)> = Vec::new();
-    for (address, _) in known {
+    for (address, _, _) in known.iter().filter(|k| !k.2) {
         let site = address.split(['/', '?', '#']).next().unwrap_or("");
         let name = if typed.starts_with("www.") { site } else { site.strip_prefix("www.").unwrap_or(site) };
         if name.len() <= typed.len() || !name.get(..typed.len()).is_some_and(|n| n.eq_ignore_ascii_case(typed)) {
@@ -146,7 +155,7 @@ pub fn finish<'a>(known: &'a [(String, String)], typed: &str) -> Option<(&'a str
         if let Some(f) = found.iter_mut().find(|f| f.0 == name) {
             f.2 += 1;
         } else if resolve(site, "").is_some_and(|u| u.strip_prefix("https://") == Some(site)) {
-            // A single word searched before is not a site.
+            // Only a site that its bare name leads to: not `http://`, not an address of numbers.
             found.push((name, site, 1));
         }
     }
@@ -424,7 +433,7 @@ mod tests {
 
     #[test]
     fn suggestions() {
-        let known: Vec<_> = [("it.wikipedia.org/wiki/Napoli", "Napoli"), ("www.wikihow.it", "Guide"), ("haste.it", "HASTE Collective")].map(|(a, b)| (a.to_string(), b.to_string())).into();
+        let known: Vec<_> = [("it.wikipedia.org/wiki/Napoli", "Napoli"), ("www.wikihow.it", "Guide"), ("haste.it", "HASTE Collective")].map(|(a, b)| (a.to_string(), b.to_string(), false)).into();
         assert_eq!(suggest(&known, "wiki"), ["www.wikihow.it", "it.wikipedia.org/wiki/Napoli"]);
         assert_eq!(suggest(&known, "collective"), ["haste.it"]);
         assert_eq!(suggest(&known, "NAPOLI wiki"), ["it.wikipedia.org/wiki/Napoli"]);
@@ -461,7 +470,7 @@ mod tests {
 
     #[test]
     fn a_known_site_is_finished() {
-        let known: Vec<_> = ["yoga.it", "www.youtube.com/a", "www.youtube.com/b", "youth", "http://yotta.it", "127.0.0.1", "localhost:3000", "città.it"].map(|u| (u.to_string(), String::new())).into();
+        let known: Vec<_> = ["yoga.it", "www.youtube.com/a", "www.youtube.com/b", "youth", "http://yotta.it", "127.0.0.1", "localhost:3000", "città.it"].map(|u| (u.to_string(), String::new(), false)).into();
         assert_eq!(finish(&known, "yo"), Some(("utube.com", "www.youtube.com")), "the one seen most");
         assert_eq!(finish(&known, "YOG"), Some(("a.it", "yoga.it")));
         assert_eq!(finish(&known, "www.y"), Some(("outube.com", "www.youtube.com")));
@@ -469,6 +478,17 @@ mod tests {
         for none in ["", "y", "ww", "yout ", "youtube.com", "youth", "yot", "ht", "12", "lo", "youtube.com/", "citt\u{e8}", "zz"] {
             assert_eq!(finish(&known, none), None, "{none}");
         }
+    }
+
+    #[test]
+    fn a_past_search_is_offered_but_never_finished() {
+        let search = |w: &str| (w.to_string(), String::new(), true);
+        let mut known = vec![search("package.json"), search("amazon.it")];
+        assert_eq!((finish(&known, "pa"), finish(&known, "am")), (None, None));
+        assert_eq!(suggest(&known, "pa"), ["package.json"]);
+        known.push(("amazon.it".into(), "Amazon".into(), false));
+        assert_eq!(finish(&known, "am"), Some(("azon.it", "amazon.it")), "visited too");
+        assert_eq!(suggest(&known, "am"), ["amazon.it"], "offered once");
     }
 
     #[test]
