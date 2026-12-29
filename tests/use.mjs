@@ -33,7 +33,7 @@ const port = site.address().port, base = `http://127.0.0.1:${port}`, other = `ht
 
 const parts = {
   async offers() {
-    const past = [['https://www.google.com/search?q=zuppa+di+zqxw&sca=1', 'zuppa di zqxw - Cerca con Google'], [`${base}/zqxpagina`, 'zqxpagina'], ['https://www.wqxsito.example/uno', 'uno'], ['https://www.wqxsito.example/due', 'due'], ['https://wqxaltro.example/', 'altro']], keep = on => {
+    const past = [['https://www.google.com/search?q=zuppa+di+zqxw&sca=1', 'zuppa di zqxw - Cerca con Google'], [`${base}/zqxpagina`, 'zqxpagina'], ['https://www.wqxsito.example/uno', 'uno'], ['https://www.wqxsito.example/due', 'due'], ['https://wqxaltro.example/', 'altro'], ['https://www.google.com/search?q=wqypacchetto.json', 'wqypacchetto.json - Cerca con Google']], keep = on => {
       mkdirSync(join(b.data, 'profili/Principale'), { recursive: true }); writeFileSync(b.file('impostazioni.json'), JSON.stringify({ import_seen: true, welcome: false, suggest: on }));
       writeFileSync(b.file('history.jsonl'), past.map(([url, title]) => JSON.stringify({ url, title, at: 1 }) + '\n').join('')); };
     const list = (want, ms) => until(async () => { const l = await b.offered(); return want(l) && l; }, ms);
@@ -44,6 +44,16 @@ const parts = {
     await b.letters('wqx'); check('a known site is finished in the bar, the one seen most', await until(async () => await b.bar() === 'wqxsito.example', 3000), await b.bar()); check('…with the added part selected', await sel() === '3-15', await sel());
     await b.post(0x102, 'a'.charCodeAt(0), 1, bar); check('another letter changes it', await until(async () => await b.bar() === 'wqxaltro.example', 3000), await b.bar());
     await b.post(0x102, 8, 1, bar); check('Backspace takes the added part away, for good', await until(async () => await b.bar() === 'wqxa', 3000) && (await wait(500), await b.bar()) === 'wqxa', await b.bar());
+    const full = () => until(async () => await b.bar() === 'wqxsito.example', 3000), stays = async want => await until(async () => await b.bar() === want, 3000) && (await wait(400), await b.bar()) === want;
+    await b.letters('wqx'); await full(); await b.post(0x100, 0x23, 1, bar); await b.post(0x102, 8, 1, bar); check('…and one letter of a name accepted with End', await stays('wqxsito.exampl'), await b.bar());
+    await b.letters('wqx'); await full(); await b.post(0x100, 0x23, 1, bar); await b.post(0x100, 0x25, 1, bar); await b.post(0x100, 0x2e, 1, bar); check('…as Canc does', await stays('wqxsito.exampl'), await b.bar());
+    await b.letters(''); await b.ps(`[void][H]::SendMessage([IntPtr]${bar},0xC2,[IntPtr]1,'wqx')`); check('text put there without writing is not finished', await stays('wqx'), await b.bar());
+    await b.letters('wqy'); check('a past search that looks like a site is not finished', await stays('wqy'), await b.bar()); check('…but is still offered', (await list(l => l.length, 4000))?.join() === 'wqypacchetto.json', await b.offered());
+    for (const [how, undo] of [['Ctrl+Z', () => b.post(0x102, 26, 1, bar)], ['"Annulla"', () => b.ps(`if ([H]::SendMessage([IntPtr]${bar},0xC6,[IntPtr]::Zero,[IntPtr]::Zero) -ne [IntPtr]::Zero) { [void][H]::SendMessage([IntPtr]${bar},0xC7,[IntPtr]::Zero,[IntPtr]::Zero) }`)]]) {
+      await b.letters(''); await b.ps(`[void][H]::SendMessage([IntPtr]${bar},0xC,[IntPtr]::Zero,'${base}/a')`); await b.post(0xB1, 0, -1, bar);
+      for (const c of 'wqxs') { await b.post(0x102, c.charCodeAt(0), 1, bar); await wait(40); }
+      const done = await full(); await undo(); check(`${how} after a finished name brings back the address`, done && await stays(`${base}/a`), await b.bar());
+    }
     await b.letters('wqxs'); await wait(300); await b.key(13, 0, bar); check('Enter goes to the site as it was visited', await until(async () => (await b.bar()).startsWith('www.wqxsito.example'), 6000), await b.bar());
     await b.letters('meteo nap'); await wait(1500); check('with the setting off nothing is offered from outside', !(await b.offered()).length, await b.offered()); await b.stop();
     if (!await fetch('https://www.google.com/complete/search?client=firefox&q=meteo').then(r => r.ok, () => false)) return console.log('--   the engine\'s offers not tried: no network');
@@ -129,6 +139,7 @@ const parts = {
   },
 
   async links() {
+    mkdirSync(join(b.data, 'profili/Principale'), { recursive: true }); writeFileSync(b.file('impostazioni.json'), '{"import_seen":true}'); writeFileSync(b.file('history.jsonl'), JSON.stringify({ url: 'https://wqxsito.example/', title: 'uno', at: 1 }) + '\n');
     await b.start([`${base}/a`]); await b.page(`${base}/a`); await until(async () => (await b.tabs())[0] === '*a');
     await b.type(`${base}/b`, 4); check('Alt+Invio opens beside, and shows it', await b.tabsAre('a|*b'), await b.tabs());
     const p = await b.talk(await b.page(`${base}/b`)), count = n => until(async () => (await b.tabs()).filter(t => t.replace('*', '') === 'arrivo').length === n);
@@ -149,6 +160,8 @@ const parts = {
       check('"Incolla e vai" goes to the copied address', await until(async () => (await b.tabs())[0] === '*incollata'), [m, await b.tabs()]);
       longest = 0; await go(`${base}/l?${'x'.repeat(50000)}`); await until(() => longest);
       check('…whole, even with 50000 letters', longest === 50003, longest);
+      await b.letters(''); await go('wqx'); const led = await until(async () => { const t = await b.bar(); return /^(www\.google|consent\.google|wqxsito|https?:)/.test(t) && t; }, 8000);
+      check('…and a word as it is, not as the site it begins', led && led.includes('google.') && !led.includes('wqxsito'), led || await b.bar());
     } finally { await put(was.slice(1)); }
     await b.stop();
   },
