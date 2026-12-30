@@ -45,25 +45,25 @@ Get-FileHash hasty.exe
 
 ## Quanta memoria usa
 
-<img src="docs/img/memoria.svg" alt="Memoria usata in MB. Finestra vuota: Hasty 144, Chrome 354. Quattro pagine aperte: Hasty 404, Chrome 420. Le stesse quattro schede riaperte: Hasty 211, Chrome 451." width="100%">
+<img src="docs/img/memoria.svg" alt="Memoria usata in MB. Finestra vuota: Hasty 145, Chrome 354. Quattro pagine aperte: Hasty 422, Chrome 420. Le stesse quattro schede riaperte: Hasty 211, Chrome 451." width="100%">
 
 **Appena aperto, e quando riapri le schede di ieri, usa meno della metà della memoria di Chrome.** Riaprendo la sessione Hasty carica solo la scheda che guardi, e le altre aspettano; Chrome le ricarica tutte. Con le stesse pagine aperte i due si equivalgono, perché il motore è lo stesso.
 
-<img src="docs/img/finestra.svg" alt="Memoria di Hasty 0.1.8 in MB. La finestra ne usa fra 10 e 14. In totale, con il motore web: 144 con la finestra vuota, 404 con quattro pagine, 211 riaprendo le stesse quattro schede." width="100%">
+<img src="docs/img/finestra.svg" alt="Memoria di Hasty 0.1.9 in MB. La finestra ne usa fra 10 e 14. In totale, con il motore web: 145 con la finestra vuota, 422 con quattro pagine, 211 riaprendo le stesse quattro schede." width="100%">
 
 <details>
 <summary><b>I numeri in tabella, e come sono stati misurati</b></summary>
 
 <br>
 
-| Memoria privata, media (minimo–massimo) | Hasty 0.1.8 | Chrome 159 |
+| Memoria privata, media (minimo–massimo) | Hasty 0.1.9 | Chrome 159 |
 |---|---:|---:|
-| Finestra vuota | 144 MB (144–144) | 354 MB (313–384) |
-| 4 pagine aperte | 404 MB (400–408) | 420 MB (410–438) |
-| Le stesse 4 schede, riaperte | 211 MB (210–212) | 451 MB (440–467) |
+| Finestra vuota | 145 MB (144–147) | 354 MB (313–384) |
+| 4 pagine aperte | 422 MB (411–431) | 420 MB (410–438) |
+| Le stesse 4 schede, riaperte | 211 MB (210–214) | 451 MB (440–467) |
 
-- **Dove:** un PC con Windows 11 e 8 GB, 30 dicembre 2026. Tre misure, con i due browser affiancati, profili nuovi e le stesse quattro pagine.
-- **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme, con il blocco della pubblicità acceso e le liste già scaricate. La parte della finestra viene dalle stesse tre misure. La 0.1.9, confrontata con la 0.1.8 con 1, 5, 10 e 20 schede, usa la stessa memoria.
+- **Dove:** un PC con Windows 11 e 8 GB, 30 dicembre 2026. Tre misure per Chrome e quattro per Hasty, nello stesso giorno ma non insieme, con profili nuovi e le stesse quattro pagine. Una quinta misura di Hasty (179, 453 e 264 MB) è fuori dalla media: c'era un secondo processo di Hasty dall'inizio, e non è più successo.
+- **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme, con il blocco della pubblicità acceso e le liste già scaricate. La parte della finestra viene dalle stesse misure. Con pagine aperte la 0.1.9 usa qualche megabyte in più della 0.1.8 per ogni pagina, perché ora il blocco c'è su tutte: prima su alcune mancava.
 - **Chrome** è misurato come arriva, con le estensioni che Google include. Spegnendole, in una sola misura di prima della 0.1.5, ha usato 307, 404 e 415 MB.
 - **Indietro immediato** c'è solo scegliendo “Prestazioni”: le ultime due pagine restano pronte per due minuti e intanto possono occupare circa 85 MB in più, non compresi qui sopra.
 - **Sospendere le schede** le ferma, ma da solo libera pochi megabyte: il guadagno viene da quelle scaricate o non ancora caricate.

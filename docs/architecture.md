@@ -96,7 +96,7 @@ A download goes on after its tab is unloaded: the browser process owns it.
 2. **Before a page begins**, `App::on_dress` gives the engine a script for that host: the scriptlets its rules ask for (`assets/scriptlets.js`) and what to hide (`assets/hide.js`). It is worked out once for each address and taken away with the page. Asked for as the page starts, the script is there before the page's own. The page must not be held until the engine says so: the engine says it only once the page goes on, and neither would move.
 3. **While it grows**, `hide.js` says each new class and id once (`hasty:nomi`) and gets back the rules for every site that concern them: all of them would be tens of thousands. The answer is stopped before the page's own listeners.
 
-A page gets its script when its address is known (`App::on_dress`). A site that answers at once can come before it, one new site in eight on a local server, so the scripts are given again as each page and frame begins (`App::scripts`) and stop by themselves where they already are.
+A page gets its script when its address is known (`App::on_dress`). A site that answers at once can come before it, one new site in eight on a local server, and tabs loaded from a saved session never had it: so the scripts are given again as each page and frame begins (`App::scripts`) and stop by themselves where they already are.
 
 A list never brings code: it chooses among the scriptlets written here and gives them words. Those that change what a site answers obey only uBlock Origin's lists. Its rules that put code of their own in a page (`trusted-rpnt`) are ignored for this reason.
 
