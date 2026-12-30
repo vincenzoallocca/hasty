@@ -20,7 +20,7 @@
   <a href="#sviluppo">Sviluppo</a>
 </p>
 
-Hasty è una finestra nativa scritta in Rust intorno a WebView2, il motore web che Windows ha già. È un solo file da circa 2,5 MB: non si installa, non chiede un account e mostra sempre quanta memoria sta usando.
+Hasty è una finestra nativa scritta in Rust intorno a WebView2, il motore web che Windows ha già. È un solo file da circa 2,4 MB: non si installa, non chiede un account e mostra sempre quanta memoria sta usando.
 
 ![Hasty con tre schede aperte: due aspettano senza essere caricate, la terza mostra una pagina di Wikipedia](docs/img/page.png)
 
@@ -47,14 +47,14 @@ Get-FileHash hasty.exe
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/memoria-scuro.svg">
-  <img src="docs/img/memoria-chiaro.svg" alt="Memoria usata in MB. Finestra vuota: Hasty 145, Chrome 386. Quattro pagine aperte: Hasty 415, Chrome 420. Le stesse quattro schede riaperte: Hasty 209, Chrome 456." width="100%">
+  <img src="docs/img/memoria-chiaro.svg" alt="Memoria usata in MB. Finestra vuota: Hasty 144, Chrome 354. Quattro pagine aperte: Hasty 404, Chrome 420. Le stesse quattro schede riaperte: Hasty 211, Chrome 451." width="100%">
 </picture>
 
 **Appena aperto, e quando riapri le schede di ieri, usa meno della metà della memoria di Chrome.** Riaprendo la sessione Hasty carica solo la scheda che guardi, e le altre aspettano; Chrome le ricarica tutte. Con le stesse pagine aperte i due si equivalgono, perché il motore è lo stesso.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/finestra-scuro.svg">
-  <img src="docs/img/finestra-chiaro.svg" alt="Memoria di Hasty 0.1.5 in MB. La finestra ne usa fra 10 e 13. In totale, con il motore web: 145 con la finestra vuota, 415 con quattro pagine, 209 riaprendo le stesse quattro schede." width="100%">
+  <img src="docs/img/finestra-chiaro.svg" alt="Memoria di Hasty 0.1.8 in MB. La finestra ne usa fra 10 e 14. In totale, con il motore web: 144 con la finestra vuota, 404 con quattro pagine, 211 riaprendo le stesse quattro schede." width="100%">
 </picture>
 
 <details>
@@ -62,14 +62,14 @@ Get-FileHash hasty.exe
 
 <br>
 
-| Memoria privata, media (minimo–massimo) | Hasty 0.1.5 | Chrome 159 |
+| Memoria privata, media (minimo–massimo) | Hasty 0.1.8 | Chrome 159 |
 |---|---:|---:|
-| Finestra vuota | 145 MB (144–147) | 386 MB (383–390) |
-| 4 pagine aperte | 415 MB (412–418) | 420 MB (414–427) |
-| Le stesse 4 schede, riaperte | 209 MB (206–214) | 456 MB (441–472) |
+| Finestra vuota | 144 MB (144–144) | 354 MB (313–384) |
+| 4 pagine aperte | 404 MB (400–408) | 420 MB (410–438) |
+| Le stesse 4 schede, riaperte | 211 MB (210–212) | 451 MB (440–467) |
 
-- **Dove:** un PC con Windows 11 e 8 GB, 29 dicembre 2026. Tre misure, con i due browser affiancati, profili nuovi e le stesse quattro pagine.
-- **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme, con il blocco della pubblicità acceso e le liste già scaricate. La parte della finestra viene da altre tre misure uguali.
+- **Dove:** un PC con Windows 11 e 8 GB, 30 dicembre 2026. Tre misure, con i due browser affiancati, profili nuovi e le stesse quattro pagine.
+- **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme, con il blocco della pubblicità acceso e le liste già scaricate. La parte della finestra viene dalle stesse tre misure.
 - **Chrome** è misurato come arriva, con le estensioni che Google include. Spegnendole, in una sola misura di prima della 0.1.5, ha usato 307, 404 e 415 MB.
 - **Indietro immediato** c'è solo scegliendo “Prestazioni”: le ultime due pagine restano pronte per due minuti e intanto possono occupare circa 85 MB in più, non compresi qui sopra.
 - **Sospendere le schede** le ferma, ma da solo libera pochi megabyte: il guadagno viene da quelle scaricate o non ancora caricate.
@@ -82,6 +82,15 @@ powershell -File tests\memory.ps1 -Kind chrome -Exe "C:\Program Files\Google\Chr
 ```
 
 </details>
+
+### Quanto pesa il file
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/peso-scuro.svg">
+  <img src="docs/img/peso-chiaro.svg" alt="Peso su disco in MB. Hasty 2,4, Firefox 362, Chrome 531. Il motore WebView2, che Windows 11 ha già, non è contato per Hasty." width="100%">
+</picture>
+
+Hasty è leggero perché usa il motore che Windows 11 ha già. Sul PC di prova WebView2 occupa 952 MB, con o senza Hasty; Firefox e Chrome invece portano il proprio. Per loro è contata la cartella del programma, senza i dati personali.
 
 ## Cosa fa
 
