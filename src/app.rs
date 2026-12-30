@@ -11,7 +11,7 @@ use crate::{
     offers,
     pages,
     paint::{self, px, Fonts, Hit, Icon, Layout, Look, TabLook, Theme},
-    rules::{self, Cmd, Rest, Trail},
+    rules::{self, Cmd, Rest, Room, Trail},
     shield::{self, Dress, Verdict},
     store::{self, Page, Session, Settings, Store},
     vault::{self, Login, Vault},
@@ -56,6 +56,8 @@ const WM_FRAME: u32 = WM_APP + 2;
 const WM_OFFERS: u32 = WM_APP + 3;
 /// The blocker's lists are here.
 const WM_LISTS: u32 = WM_APP + 4;
+/// The thread that reads the history has done.
+const WM_KNOWN: u32 = WM_APP + 5;
 const SAVE: usize = 1;
 const TICK: usize = 2;
 const LEAVE: usize = 3;
@@ -117,9 +119,36 @@ struct Tab {
     dressed: Vec<(Rc<Dress>, Option<String>)>,
 }
 
+/// Where a tab is in its life. It follows from what the tab holds, so it cannot disagree with it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum State {
+    Active,
+    Background,
+    /// Stopped by the engine, which still has its page.
+    Suspended,
+    /// Without a page area: unloaded, or restored and not opened yet.
+    Discarded,
+    /// Its page area is being made.
+    Restoring,
+}
+
 impl Tab {
+    fn state(&self) -> State {
+        if self.opening {
+            State::Restoring
+        } else if self.asleep {
+            State::Suspended
+        } else if self.engine.is_none() && !self.page.url.is_empty() {
+            State::Discarded
+        } else if self.hidden.is_some() {
+            State::Background
+        } else {
+            State::Active
+        }
+    }
+
     fn resting(&self) -> bool {
-        self.asleep || self.engine.is_none() && !self.opening && !self.page.url.is_empty()
+        matches!(self.state(), State::Suspended | State::Discarded)
     }
 
     /// In use without being looked at. Hidden pages may be let run only once a minute.
@@ -150,6 +179,9 @@ struct Leaving {
     silent: Vec<u32>,
     warned: Vec<u32>,
 }
+
+/// Address or words, title, and whether it was a search.
+type Known = (String, String, bool);
 
 pub struct App {
     hwnd: HWND,
@@ -195,6 +227,10 @@ pub struct App {
     away: Cell<bool>,
     /// When the engine fell, for `rules::again`.
     falls: RefCell<Vec<u64>>,
+    /// How much memory was left at the last look.
+    room: Cell<Room>,
+    /// Another window started the engine in the other of the two ways: this one follows.
+    other: Cell<bool>,
     /// Failed starts of the engine or of a page area, one after the other.
     tries: Cell<u32>,
     /// Which engine this is, counting those that fell: every tab reports a fall, some after the next has started.
@@ -217,7 +253,9 @@ pub struct App {
     leaving: RefCell<Option<Leaving>>,
     later: RefCell<VecDeque<Later>>,
     /// Bookmarks and past pages, read when the bar is entered.
-    known: RefCell<Vec<(String, String, bool)>>,
+    known: RefCell<Vec<Known>>,
+    /// Where the thread that reads the history leaves them.
+    read: Arc<Mutex<Vec<Known>>>,
     words: Arc<Mutex<Vec<String>>>,
     drop: RefCell<Option<IAutoCompleteDropDown>>,
     /// What asks the search engine: there only while the bar is in use.
@@ -373,11 +411,12 @@ pub fn run(args: Args) -> Result<()> {
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), lists: Default::default(), slot: Default::default(), looked_for: Cell::new(Instant::now()), relit: Default::default(), dresses: Default::default(), placed: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), room: Default::default(), other: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), lists: Default::default(), slot: Default::default(), looked_for: Cell::new(Instant::now()), relit: Default::default(), dresses: Default::default(), placed: Default::default(),
             memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
-            known: Default::default(), words: Default::default(), drop: Default::default(), asker: Default::default(), answer: Default::default(), offers: Default::default(), looked: Default::default(), finished: Default::default(), writing: Default::default(), origin: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
+            known: Default::default(), read: Default::default(), words: Default::default(), drop: Default::default(), asker: Default::default(), answer: Default::default(), offers: Default::default(), looked: Default::default(), finished: Default::default(), writing: Default::default(), origin: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
+        a.mark("process");
 
         SendMessageW(edit, WM_SETFONT, Some(WPARAM(a.fonts.borrow().text.0 as usize)), None);
         let _ = SetWindowSubclass(edit, Some(address), 1, 0);
@@ -396,7 +435,7 @@ pub fn run(args: Args) -> Result<()> {
             }
         }
         // A profile already in use never sees the welcome: once, it is offered the passwords on their own.
-        let used = !a.bookmarks.borrow().is_empty() || !a.store.history().is_empty();
+        let used = !a.bookmarks.borrow().is_empty() || a.store.has_history();
         if first && a.args.open.is_empty() && !a.settings.borrow().import_seen {
             if used {
                 open.push(Page { url: pages::IMPORT.into(), ..Default::default() });
@@ -416,7 +455,18 @@ pub fn run(args: Args) -> Result<()> {
         }
 
         // Before the window shows: the engine takes a quarter of a second, and does it meanwhile.
-        engine::start(&base.join("motore")).map_err(|e| Error::new(e.code(), format!("Manca il motore web WebView2 di Microsoft, che fa parte di Windows 11. Si reinstalla da go.microsoft.com/fwlink/p/?LinkId=2124703\n\n{}", e.message())))?;
+        let start = || engine::start(&base.join("motore"), a.kept());
+        if let Err(e) = start() {
+            let why = |more: &str| Error::new(e.code(), format!("Manca il motore web WebView2 di Microsoft, che fa parte di Windows 11. Si reinstalla da go.microsoft.com/fwlink/p/?LinkId=2124703\n\n{more}"));
+            if engine::version().is_some() {
+                return Err(why(&e.message()));
+            }
+            if MessageBoxW(None, w!("Manca WebView2, la parte di Windows che mostra le pagine.\n\nVuoi scaricarla da Microsoft e installarla adesso? Serve Internet e ci vuole qualche minuto."), w!("Hasty"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+                return Ok(());
+            }
+            install_engine().map_err(|m| why(&m))?;
+            start().map_err(|e| why(&e.message()))?;
+        }
         a.wake(a.current());
 
         let mut how = SW_SHOWDEFAULT;
@@ -434,6 +484,7 @@ pub fn run(args: Args) -> Result<()> {
         // While the engine starts: they are ready before the first page is.
         a.look_for_lists();
         let _ = ShowWindow(hwnd, how);
+        a.mark("window");
         a.select(active);
         a.weigh();
         // The list costs as much as the window does: it comes once that is on screen.
@@ -442,6 +493,7 @@ pub fn run(args: Args) -> Result<()> {
             a.notice("Non riesco a leggere le schede dell'ultima volta. Non le ho toccate: chiudi e riapri Hasty per ritrovarle.");
         }
         SetTimer(Some(hwnd), TICK, 10_000, None);
+        a.mark("usable");
 
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -461,6 +513,39 @@ pub fn run(args: Args) -> Result<()> {
     }
 }
 
+/// Microsoft's own small installer brings the engine, and shows how it goes.
+fn install_engine() -> std::result::Result<(), String> {
+    let file = offers::Net::open().and_then(|n| n.get("https://go.microsoft.com/fwlink/p/?LinkId=2124703", 16 << 20, 30_000)).filter(|f| f.starts_with(b"MZ"));
+    let file = file.ok_or("Non riesco a scaricarla. Controlla la connessione e riprova.")?;
+    // A folder of its own, made now: nothing else can be in there for it to load.
+    let dir = std::env::temp_dir().join(format!("hasty-webview2-{}-{}", std::process::id(), store::now()));
+    let exe = dir.join("MicrosoftEdgeWebview2Setup.exe");
+    let done = std::fs::create_dir(&dir).and_then(|()| std::fs::write(&exe, file)).and_then(|()| std::process::Command::new(&exe).arg("/install").status());
+    let _ = std::fs::remove_dir_all(&dir);
+    match done {
+        Ok(s) if s.success() || engine::version().is_some() => Ok(()),
+        Ok(s) => Err(format!("L'installazione non è riuscita ({s}).")),
+        Err(e) => Err(format!("L'installazione non è partita ({e}).")),
+    }
+}
+
+/// What the bar can offer: the bookmarks, then the history.
+fn known(marks: &[Page], past: &[Page], search: &str) -> Vec<Known> {
+    let mut have = HashSet::new();
+    marks.iter().map(|p| (p, false)).chain(past.iter().map(|p| (p, true)))
+        .map(|(p, past)| {
+            // A past search comes back as its words; its title would only add the engine's name.
+            if let Some(words) = rules::searched(&p.url).filter(|_| past) {
+                return (words, String::new(), true);
+            }
+            // Shown short only when the short form leads back to the same place.
+            let short = rules::pretty(&p.url);
+            let same = rules::resolve(short, search).is_some_and(|u| u.trim_end_matches('/') == p.url.trim_end_matches('/'));
+            (if same { short } else { &p.url }.to_string(), p.title.clone(), false)
+        })
+        .filter(|(u, _, searched)| have.insert((u.clone(), *searched))).collect()
+}
+
 /// Popup menus take the window's theme only through these unnamed functions, in uxtheme since 1903.
 fn menu_theme(dark: bool) {
     unsafe {
@@ -476,6 +561,18 @@ fn menu_theme(dark: bool) {
 }
 
 impl App {
+    /// Notes how long after the process began the start came to `what`; each is noted once, by who reads.
+    pub fn mark(&self, what: &str) {
+        let Some(file) = &self.args.times else { return };
+        let (mut born, mut x, mut y, mut z) = Default::default();
+        let ms = unsafe {
+            let _ = GetProcessTimes(GetCurrentProcess(), &mut born, &mut x, &mut y, &mut z);
+            let t = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+            t(GetSystemTimePreciseAsFileTime()).saturating_sub(t(born)) as f64 / 10_000.0
+        };
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{ms:.1} {what}\n").as_bytes()));
+    }
+
     fn number(&self) -> u32 {
         self.next.replace(self.next.get() + 1)
     }
@@ -612,14 +709,20 @@ impl App {
     pub fn engine_ready(&self, env: Result<Env>) {
         match env {
             Ok(env) => {
+                self.mark("environment");
                 *self.env.borrow_mut() = Some(env);
                 self.wake(self.current());
             }
+            Err(e) if self.follows(&e) => {}
             Err(e) => self.try_again(&format!("WebView2, la parte di Windows che mostra le pagine, non parte ({}).", e.code())),
         }
     }
 
     pub fn tab_ready(&self, id: u32, made: Result<(Controller, View)>, popup: bool) {
+        self.mark("controller");
+        if made.as_ref().is_err_and(|e| self.follows(e)) {
+            return;
+        }
         if let Some((true, _)) = self.tab(id, |t| std::mem::take(&mut t.warming) && !t.opening) {
             // Nobody asked for it yet, so a failure says nothing: the address entered will try again.
             // Not hidden: it has no size, so it covers nothing, and hidden it would draw its first page later.
@@ -791,6 +894,7 @@ impl App {
             })
         });
         let Some((Some(page), front)) = page else { return false };
+        self.mark("page");
         if front && !fault.is_empty() {
             self.arrange();
         }
@@ -1203,17 +1307,25 @@ impl App {
     fn rest_tabs(&self, now: bool) {
         let mut ram = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         let _ = unsafe { GlobalMemoryStatusEx(&mut ram) };
-        let after = self.settings.borrow().sleep_after;
-        let (mut sleep, mut drop) = (Vec::new(), Vec::new());
+        let free = self.args.free.unwrap_or(ram.ullAvailPhys * 100 / ram.ullTotalPhys.max(1));
+        self.room.set(rules::room(free, self.room.get()));
+        let (after, mode) = { let s = self.settings.borrow(); (s.sleep_after, s.mode) };
+        let (mut sleep, mut drop, mut give) = (Vec::new(), Vec::new(), Vec::new());
         for t in self.tabs.borrow_mut().iter_mut() {
             let (Some(since), Some((_, v))) = (t.hidden, &t.engine) else { continue };
             let idle = since.elapsed().as_secs() / self.args.minute;
-            let next = if now && !t.busy() && !t.asleep { Rest::Sleep } else { rules::rest(idle, t.asleep, t.busy(), t.typed, ram.dwMemoryLoad, after) };
+            let next = if now && !t.busy() && !t.asleep { Rest::Sleep } else { rules::rest(idle, t.asleep, t.busy(), t.typed, self.room.get(), after, mode) };
             match next {
                 Rest::Keep => {}
                 Rest::Sleep => sleep.push((t.id, v.clone(), t.wrote)),
                 Rest::Unload => drop.extend(t.unload()),
+                Rest::Give => give.push((since, t.id)),
             }
+        }
+        give.sort();
+        // One at a time, looking again after each; all of them only when there is no time for that.
+        for (_, id) in give.into_iter().take(if self.room.get() == Room::Critical { usize::MAX } else { 1 }) {
+            drop.extend(self.tab(id, |t| t.unload()).and_then(|t| t.0));
         }
         for (id, v, wrote) in sleep {
             let _ = engine::sleep(id, &v, wrote);
@@ -1272,9 +1384,31 @@ impl App {
         unsafe { SetTimer(Some(self.hwnd), AGAIN, 500 << n, None) };
     }
 
+    /// Whether the engine keeps the pages left behind, for Back.
+    fn kept(&self) -> bool {
+        (self.settings.borrow().mode == rules::FAST) != self.other.get()
+    }
+
+    /// The windows of all the profiles share one engine, which has only one way of working at a time.
+    /// Says whether `e` was that, and starts it again as the others have it.
+    fn follows(&self, e: &Error) -> bool {
+        if e.code() != ERROR_INVALID_STATE.to_hresult() || self.other.replace(true) {
+            return false;
+        }
+        self.env.take();
+        // Each asks for its page area again.
+        self.tabs.borrow_mut().iter_mut().for_each(|t| (t.warming, t.opening) = (false, false));
+        self.start_engine();
+        true
+    }
+
+    pub fn on_new_engine(&self) {
+        self.notice("Windows ha aggiornato il motore delle pagine. Chiudi e riapri Hasty per usare la versione nuova.");
+    }
+
     fn start_engine(&self) {
         if let Some(base) = self.store.dir.ancestors().nth(2) {
-            if let Err(e) = engine::start(&base.join("motore")) {
+            if let Err(e) = engine::start(&base.join("motore"), self.kept()) {
                 self.try_again(&format!("WebView2, la parte di Windows che mostra le pagine, non riparte ({}).", e.code()));
             }
         }
@@ -1608,7 +1742,7 @@ impl App {
             let mut list: Vec<Page> = self.store.load("preferiti.json");
             list.truncate(8);
             let have: HashSet<String> = list.iter().map(|p| p.url.clone()).collect();
-            let recent = self.store.history();
+            let recent = self.store.recent();
             list.extend(recent.into_iter().filter(|p| !have.contains(&p.url)).take(12 - list.len()));
             list
         };
@@ -1833,7 +1967,13 @@ impl App {
         let mut ram = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         let _ = unsafe { GlobalMemoryStatusEx(&mut ram) };
         let tabs = self.tabs.borrow().iter().map(|t| {
-            let state = if t.engine.is_none() { "Non caricata" } else if t.asleep { "Sospesa" } else if t.hidden.is_some() { "In secondo piano" } else { "In uso" };
+            let state = match t.state() {
+                State::Active => "In uso",
+                State::Background => "In secondo piano",
+                State::Suspended => "Sospesa",
+                State::Discarded => "Non caricata",
+                State::Restoring => "Si carica",
+            };
             (t.id, paint::title(&t.page.title, &t.page.url).to_string(), state)
         }).collect();
         pages::Usage { shell: private_bytes(None), engine, tabs, free: ram.ullAvailPhys, total: ram.ullTotalPhys }
@@ -1911,6 +2051,7 @@ impl App {
                 }
             }
         }
+        let was = self.settings.borrow().mode == rules::FAST;
         let allow = rules::sites(value);
         if key == "allow" && allow.is_empty() && !value.trim().is_empty() {
             return Some("Qui non riconosco un sito. Scrivilo così: esempio.it".into());
@@ -1920,6 +2061,7 @@ impl App {
             match key {
                 "search" if store::SEARCH.iter().any(|e| e.1 == value) => s.search = value.into(),
                 "restore" => s.restore = on,
+                "mode" => s.mode = value.parse().unwrap_or(s.mode).clamp(0, 2),
                 "history" => s.history = on,
                 "suggest" => s.suggest = on,
                 "sleep_after" => s.sleep_after = value.parse().unwrap_or(s.sleep_after),
@@ -1960,6 +2102,7 @@ impl App {
             _ if self.args.private => "Fatto. Vale finché questa finestra resta aperta.".into(),
             "allow" if s.allow.is_empty() => "Salvato. Il blocco vale per tutti i siti.".into(),
             "allow" => format!("Salvato. Senza blocco: {}. Ricarica la pagina per vedere la differenza.", s.allow.join(", ")),
+            "mode" if (s.mode == rules::FAST) != was => "Salvato. L'Indietro immediato cambia quando chiudi tutte le finestre di Hasty e lo riapri.".into(),
             "block_ads" | "tracking" => "Salvato. Vale per le pagine che apri o ricarichi da adesso.".into(),
             _ => "Salvato.".into(),
         })
@@ -2542,26 +2685,32 @@ impl App {
         self.dress_list();
         let url = self.shown();
         if !self.args.private {
-            let mut have = HashSet::new();
-            let known = self.bookmarks.borrow().iter().map(|p| (p, false)).chain(self.store.history().iter().map(|p| (p, true)))
-                .map(|(p, past)| {
-                    // A past search comes back as its words; its title would only add the engine's name.
-                    if let Some(words) = rules::searched(&p.url).filter(|_| past) {
-                        return (words, String::new(), true);
-                    }
-                    // Shown short only when the short form leads back to the same place.
-                    let short = rules::pretty(&p.url);
-                    let same = self.resolve(short).is_some_and(|u| u.trim_end_matches('/') == p.url.trim_end_matches('/'));
-                    (if same { short } else { &p.url }.to_string(), p.title.clone(), false)
-                })
-                .filter(|(u, _, searched)| have.insert((u.clone(), *searched))).collect();
-            *self.known.borrow_mut() = known;
+            // Thousands of addresses: in a thread, or the window would stand still for some 30 ms at every new tab.
+            let (store, marks, search, slot, to) = (self.store.clone(), self.bookmarks.borrow().clone(), self.settings.borrow().search.clone(), self.read.clone(), self.hwnd.0 as isize);
+            std::thread::spawn(move || {
+                *slot.lock().unwrap() = known(&marks, &store.history(), &search);
+                let _ = unsafe { PostMessageW(Some(HWND(to as _)), WM_KNOWN, WPARAM(0), LPARAM(0)) };
+            });
         }
         unsafe {
             let _ = SetWindowTextW(self.edit, &HSTRING::from(url));
             let _ = PostMessageW(Some(self.edit), EM_SETSEL, WPARAM(0), LPARAM(-1));
         }
         self.redraw();
+    }
+
+    fn take_known(&self) {
+        let known = std::mem::take(&mut *self.read.lock().unwrap());
+        // The bar may have been left meanwhile, or entered twice and answered already.
+        if !self.editing.get() || known.is_empty() {
+            return;
+        }
+        *self.known.borrow_mut() = known;
+        let typed = self.typed();
+        if !typed.is_empty() && *self.looked.borrow() == typed {
+            self.list(&typed);
+            self.drop_list();
+        }
     }
 
     /// Windows' list under the bar is white whatever the theme: from here on it is drawn in ours.
@@ -2703,6 +2852,11 @@ impl App {
         let typed = got.0.trim().to_string();
         *self.offers.borrow_mut() = (typed.clone(), got.1);
         self.list(&typed);
+        self.drop_list();
+    }
+
+    /// Opens the list, for lines that came after the last letter.
+    fn drop_list(&self) {
         let (mut from, mut to) = (0u32, 0u32);
         unsafe { SendMessageW(self.edit, EM_GETSEL, Some(WPARAM(&mut from as *mut _ as usize)), Some(LPARAM(&mut to as *mut _ as isize))) };
         let shown = self.drop.borrow().clone().is_none_or(|l| engine::dropped(&l));
@@ -3123,6 +3277,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_OFFERS => a.take_offers(),
             WM_LISTS => a.take_lists(),
+            WM_KNOWN => a.take_known(),
             WM_FRAME => a.frame(),
             WM_LATER => {
                 let next = a.later.borrow_mut().pop_front();

@@ -154,6 +154,8 @@ pub fn settings(s: &Settings, private: bool, registered: bool) -> (String, Strin
         b += "</div>";
     }
     b += "<h2>Memoria</h2>";
+    b += &row("mode", "Uso della memoria", "“Risparmio” libera le schede ferme molto prima: tornandoci si ricaricano. “Prestazioni” le tiene pronte finché la memoria non sta per finire, e con Indietro la pagina torna subito: usa una funzione del motore ancora sperimentale e occupa di più. “Equilibrato” sta nel mezzo.",
+        choice("mode", &s.mode.to_string(), &[("Equilibrato", "0"), ("Risparmio", "1"), ("Prestazioni", "2")]));
     b += &row("sleep_after", "Sospendi le schede ferme", "Quando non la guardi da questo tempo, una scheda smette di lavorare: le chat lì dentro non avvisano più. Dopo un altro po' libera la memoria e si ricarica quando ci torni, ma non se ci hai scritto qualcosa. Le schede che suonano restano attive.",
         choice("sleep_after", &s.sleep_after.to_string(), &[("Dopo 1 minuto", "1"), ("Dopo 5 minuti", "5"), ("Dopo 15 minuti", "15"), ("Dopo 1 ora", "60"), ("Mai", "0")]));
     b += "<h2>Riservatezza</h2>";

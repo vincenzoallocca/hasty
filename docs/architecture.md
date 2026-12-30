@@ -28,7 +28,7 @@ pages.rs   hasty:// pages
 
 ## Why WebView2
 
-Compared on 26 December 2026.
+Compared on 26 December 2026, and again for speed on the 30th: nothing faster was found that runs on Windows. In one Speedometer 3 run on a Mac, Servo had 28 points and Chrome 66.
 
 | Engine | What you ship | Windows sandbox | Security updates | Verdict |
 |---|---|---|---|---|
@@ -38,9 +38,11 @@ Compared on 26 December 2026.
 | Ultralight 2 | proprietary | not verified | not verified | no WebGL statement found; not for the open web |
 | Ladybird, Gecko | no Windows embedding | – | – | not usable |
 
-Sources: [WebView2 process model](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-model), [CEF builds](https://cef-builds.spotifycdn.com/index.json), [CEF branches](https://chromiumembedded.github.io/cef/branches_and_building), [Servo 0.9](https://servo.org/blog/2026/12/11/servo-0.9.0-release/), [Servo's sandbox code](https://github.com/servo/servo/blob/v0.9.0/components/constellation/sandboxing.rs).
+Sources: [WebView2 process model](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-model), [CEF builds](https://cef-builds.spotifycdn.com/index.json), [CEF branches](https://chromiumembedded.github.io/cef/branches_and_building), [Servo 0.9](https://servo.org/blog/2026/12/11/servo-0.9.0-release/), [Servo's sandbox code](https://github.com/servo/servo/blob/v0.9.0/components/constellation/sandboxing.rs), [Speedometer 3 run](https://github.com/jonathanKingston/browser-engine-experiments/issues/805).
 
-Two things keep it quick. `app::run` starts the engine before the window shows: it takes a quarter of a second, and does it while the window is drawn. And `engine::KEPT` turns on the engine's Back/Forward cache, which WebView2 leaves off: a page gone back to is there in some 15 ms, as it was left. It holds two pages for two minutes, some 85 MB; six pages took over 400. Its names are the engine's own and may go away with an update: pages would then load again.
+`app::run` starts the engine before the window shows: it takes a quarter of a second, and does it while the window is drawn. When there is no engine it offers to run Microsoft's own installer, downloaded then and there from `go.microsoft.com`. While Hasty is open Windows may bring a newer engine: the running one stays as it is, so a line asks to close and open Hasty again.
+
+The engine is started as WebView2 comes, with no option of Chromium's. The one exception is the fast mode, chosen in the settings: `engine::KEPT` turns on the engine's Back/Forward cache, and a page gone back to is there in some 15 ms, as it was left. It holds two pages for two minutes, some 85 MB; six pages took over 400. Its names are the engine's own and may go away with an update: pages would then load again. All the windows open share one engine, which takes only one set of options: a window that asks for the other finds it refused, and follows (`App::follows`).
 
 The cost of the choice: it is Chromium underneath, and its memory is the engine's, not ours to shrink. What the browser can do is start fewer engine processes and rest the ones nobody looks at. Servo is worth another look when it has a sandbox on Windows: only `engine.rs` would change.
 
@@ -49,8 +51,20 @@ The cost of the choice: it is Chromium underneath, and its memory is the engine'
 1. The window draws the start page itself. Behind it the tab's page area is made at once and kept aside (`Tab::spare`), because starting the engine takes longer than a search does; the first address entered takes it. It costs an empty window about 140 MB.
 2. A restored session loads only the open tab.
 3. A hidden tab stops drawing and is told to use less memory, at once.
-4. After 5 minutes (1 when memory is nearly full) it is suspended: it stops working, but keeps most of its memory.
-5. After 15 minutes (5 when four fifths of the memory are taken) it is unloaded, which is what gives memory back, keeping its address and title. Never with sound, or with something it would lose: see below.
+4. After a while it is suspended: it stops working, but keeps most of its memory.
+5. Later it is unloaded, which is what gives memory back, keeping its address and title. Never with sound, or with something it would lose: see below.
+
+How long depends on the mode and on the wait in the settings (5 minutes unless changed):
+
+| Mode | Suspended after | Unloaded after | When memory is short |
+| --- | --- | --- | --- |
+| Balanced | the wait | three times the wait, 15 minutes at least | unloaded after the wait |
+| Saver | half of it | the wait | unloaded after 1 minute |
+| Fast | three times the wait | never | only when it is about to end, after the wait |
+
+Short is less than 20% of the computer's memory free, until 25% is; about to end is less than 10%, until 15% is (`rules::room`): without the gap the memory one tab gives back would be enough to stop, and the next page to start again. While it is short one tab goes every ten seconds, the longest unseen first. When it is about to end all those that can go do, and a tab is suspended after 1 minute in every mode.
+
+`Tab::state` says where a tab is: active, in the background, suspended, discarded (unloaded, or restored and not opened yet) or restoring. It is worked out from what the tab holds, not kept beside it.
 
 What a tab is doing is asked of three places, because the engine suspends a page that is recording or in a call without a word:
 
@@ -62,7 +76,7 @@ A download goes on after its tab is unloaded: the browser process owns it.
 
 `engine::sleep` also keeps the scroll position and the journey (`rules::Trail`). When the tab is loaded again the page is taken back there as it grows, unless the user moves first, and Back and Forward go through `Trail` where the engine has nothing. Such a step uses `location.replace`, so the engine's own journey never holds the same page twice.
 
-`rules::rest` holds 4 and 5 and is tested. `--minute=2` makes a minute last two seconds, so that `tests/use.mjs` can watch it happen; no page and no link can carry an option.
+`rules::rest` holds 4 and 5 and is tested. `--minute=2` makes a minute last two seconds and `--free=15` makes it believe that 15% of the memory is free, so that `tests/use.mjs` can watch it happen; no page and no link can carry an option.
 
 ## The ad blocker
 
@@ -74,7 +88,7 @@ A download goes on after its tab is unloaded: the browser process owns it.
 
 A list never brings code: it chooses among the scriptlets written here and gives them words. Those that change what a site answers obey only uBlock Origin's lists. Its rules that put code of their own in a page (`trusted-rpnt`) are ignored for this reason.
 
-Three things keep it light. Two lines out of three only refuse a whole host: `Hosts` keeps each as a number of 8 bytes, and the library is asked only what spares it or takes its place. A page gets only the scriptlets its rules name (`wanted`). And the script of a site is the same letter by letter each time: were it not, every frame would have it taken away and given again, 9 ms each. The library's table of public suffixes, 700 KB, is replaced by `assets/suffixes.bin` (`node assets/suffixes.mjs` writes it anew).
+Three things keep it light. Two lines out of three only refuse a whole host: `Hosts` keeps each as a number of 8 bytes, and the library is asked only what spares it or takes its place. A page gets only the scriptlets its rules name (`wanted`). And the script of a site is the same letter by letter each time: were it not, every frame would have it taken away and given again, 9 ms each. On a page of 400 pictures the blocker costs no more than runs differ among themselves (318 ms with it, 312 without), and some 6 MB in the window's process. The library's table of public suffixes, 700 KB, is replaced by `assets/suffixes.bin` (`node assets/suffixes.mjs` writes it anew).
 
 YouTube is the lists' work but for one thing. Its server keeps a film back for most of the length of the ads it had planned, so a page without them stands still for some 6 seconds. `hasty-youtube` sees the player stand still and asks once more for the same film, as one without ads (`isInlinePlaybackNoAd`): it starts after 2. Now and then the server waits all the same, so it is asked twice at most. Emptying the first answer, or calling the player another (`clientScreen`), broke the film when tried on 29 December 2026.
 

@@ -276,26 +276,55 @@ pub fn zoom(now: i32, step: i8) -> i32 {
     }
 }
 
+/// How much memory the computer has left.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Default, Debug)]
+pub enum Room { Critical, Low, #[default] Ample }
+
+/// `free` in hundredths of the whole. Getting out of a level takes more than getting into it: the
+/// memory a tab gives back would otherwise be enough to stop, and the next page to start again.
+pub fn room(free: u64, was: Room) -> Room {
+    let within = |level, less, more| free < if was <= level { more } else { less };
+    if within(Room::Critical, 10, 15) { Room::Critical } else if within(Room::Low, 20, 25) { Room::Low } else { Room::Ample }
+}
+
+/// `Settings::mode`, besides 0: balanced.
+pub const SAVER: i32 = 1;
+pub const FAST: i32 = 2;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Rest { Keep, Sleep, Unload }
+pub enum Rest {
+    Keep,
+    Sleep,
+    Unload,
+    /// Unloaded only because memory is short: the longest unseen first, and no more than needed.
+    Give,
+}
 
 /// What a background tab should do. Unloading loses the page, so it only follows a sleep
 /// the engine accepted, and never touches a tab with typed text or sound. Sleeping saves work
-/// but little memory (measured: 3%); unloading is what gives memory back, so it comes early
-/// on a computer that is filling up.
-pub fn rest(idle_min: u64, asleep: bool, audio: bool, typed: bool, ram_load: u32, sleep_after: u64) -> Rest {
+/// but little memory (measured: 2%); unloading is what gives memory back. The saver unloads when
+/// the balanced mode only suspends; the fast one unloads only when memory is about to end.
+pub fn rest(idle_min: u64, asleep: bool, audio: bool, typed: bool, room: Room, sleep_after: u64, mode: i32) -> Rest {
     if audio || sleep_after == 0 {
         return Rest::Keep;
     }
+    let (sleep, unload, give) = match mode {
+        SAVER => ((sleep_after / 2).max(1), sleep_after.max(2), 1),
+        FAST => (sleep_after * 3, u64::MAX, if room == Room::Critical { sleep_after } else { u64::MAX }),
+        _ => (sleep_after, sleep_after.max(5) * 3, sleep_after),
+    };
     if !asleep {
-        let short = ram_load >= 90 && idle_min >= 1;
-        return if idle_min >= sleep_after || short { Rest::Sleep } else { Rest::Keep };
+        return if idle_min >= sleep || room == Room::Critical && idle_min >= 1 { Rest::Sleep } else { Rest::Keep };
     }
-    let tight = ram_load >= 80 && idle_min >= sleep_after;
-    if !typed && (idle_min >= sleep_after.max(5) * 3 || tight) {
-        return Rest::Unload;
+    if typed {
+        Rest::Keep
+    } else if idle_min >= unload {
+        Rest::Unload
+    } else if room < Room::Ample && idle_min >= give {
+        Rest::Give
+    } else {
+        Rest::Keep
     }
-    Rest::Keep
 }
 
 /// Where a tab has been, for the part its engine has forgotten: an unloaded page comes back
@@ -399,15 +428,31 @@ mod tests {
 
     #[test]
     fn background_tabs() {
-        assert_eq!(rest(4, false, false, false, 50, 5), Rest::Keep);
-        assert_eq!(rest(5, false, false, false, 50, 5), Rest::Sleep);
-        assert_eq!(rest(1, false, false, false, 95, 5), Rest::Sleep);
-        assert_eq!(rest(14, true, false, false, 50, 5), Rest::Keep);
-        assert_eq!(rest(15, true, false, false, 50, 5), Rest::Unload);
-        assert_eq!(rest(5, true, false, false, 80, 5), Rest::Unload);
-        assert_eq!(rest(999, true, false, true, 99, 5), Rest::Keep, "typed text is never lost");
-        assert_eq!(rest(999, false, true, false, 99, 5), Rest::Keep, "music goes on");
-        assert_eq!(rest(999, false, false, false, 99, 0), Rest::Keep, "turned off");
+        use Room::*;
+        assert_eq!(rest(4, false, false, false, Ample, 5, 0), Rest::Keep);
+        assert_eq!(rest(5, false, false, false, Ample, 5, 0), Rest::Sleep);
+        assert_eq!(rest(1, false, false, false, Critical, 5, 0), Rest::Sleep);
+        assert_eq!(rest(14, true, false, false, Ample, 5, 0), Rest::Keep);
+        assert_eq!(rest(15, true, false, false, Ample, 5, 0), Rest::Unload);
+        assert_eq!(rest(5, true, false, false, Low, 5, 0), Rest::Give);
+        // The saver: suspended at half the wait, gone at the whole.
+        assert_eq!([1, 2].map(|m| rest(m, false, false, false, Ample, 5, SAVER)), [Rest::Keep, Rest::Sleep]);
+        assert_eq!([4, 5].map(|m| rest(m, true, false, false, Ample, 5, SAVER)), [Rest::Keep, Rest::Unload]);
+        assert_eq!([14, 15].map(|m| rest(m, false, false, false, Ample, 5, FAST)), [Rest::Keep, Rest::Sleep]);
+        assert_eq!([Ample, Low, Critical].map(|r| rest(999, true, false, false, r, 5, FAST)), [Rest::Keep, Rest::Keep, Rest::Give]);
+        for mode in 0..3 {
+            assert_eq!(rest(999, true, false, true, Critical, 5, mode), Rest::Keep, "typed text is never lost");
+            assert_eq!(rest(999, false, true, false, Critical, 5, mode), Rest::Keep, "music goes on");
+            assert_eq!(rest(999, false, false, false, Critical, 0, mode), Rest::Keep, "turned off");
+        }
+    }
+
+    #[test]
+    fn memory_going_up_and_down_a_little_changes_nothing() {
+        use Room::*;
+        let mut was = Ample;
+        let seen: Vec<Room> = [22, 19, 21, 24, 19, 25, 24, 9, 12, 14, 15, 24, 25].map(|free| { was = room(free, was); was }).into();
+        assert_eq!(seen, [Ample, Low, Low, Low, Low, Ample, Ample, Critical, Critical, Critical, Low, Low, Ample]);
     }
 
     #[test]

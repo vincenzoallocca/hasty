@@ -76,23 +76,40 @@ fn flag(get: impl FnOnce(*mut BOOL) -> Result<()>) -> bool {
 
 /// Back and Forward show the page as it was, at once, instead of loading it again. The engine can but
 /// leaves it off. Two pages for two minutes: each costs some 40 MB, and six, its own measure, far more.
-/// One day the engine may drop these names: the pages would load again, as before.
+/// The names are the engine's own, not promised to anyone: only who chose the fast mode has them, and if
+/// the engine drops them the pages load again.
 const KEPT: &str = "--enable-features=BackForwardCache,BackForwardCacheSize:cache_size/2/foreground_cache_size/2,BackForwardCacheTimeToLiveControl:time_to_live_seconds/120";
 
-pub fn start(data: &Path) -> Result<()> {
+/// The engine installed on this computer, or none.
+pub fn version() -> Option<String> {
+    let v = text(|p| unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), p) });
+    (!v.is_empty()).then_some(v)
+}
+
+/// `kept` turns on what `KEPT` says. All the windows open on one `data` must say the same.
+pub fn start(data: &Path, kept: bool) -> Result<()> {
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
         let scheme = CoreWebView2CustomSchemeRegistration::new("hasty".into());
         scheme.set_treat_as_secure(true);
         scheme.set_has_authority_component(true);
         options.set_scheme_registrations(vec![Some(scheme.into())]);
-        options.set_additional_browser_arguments(KEPT.into());
+        if kept {
+            options.set_additional_browser_arguments(KEPT.into());
+        }
         let options: ICoreWebView2EnvironmentOptions = options.into();
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),
             &HSTRING::from(data),
             &options,
             &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|done, env| {
+                if let Some(env) = &env {
+                    // Windows updates the engine by itself, but a running one stays as it is.
+                    let _ = env.add_NewBrowserVersionAvailable(&NewBrowserVersionAvailableEventHandler::create(Box::new(|_, _| {
+                        app().on_new_engine();
+                        Ok(())
+                    })), &mut 0);
+                }
                 app().engine_ready(done.and_then(|()| env.ok_or_else(|| E_POINTER.into())));
                 Ok(())
             })),

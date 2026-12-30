@@ -29,7 +29,7 @@ Hasty è una finestra nativa scritta in Rust intorno a WebView2, il motore web c
 
 ## Avvio
 
-Serve Windows 11 a 64 bit. Il motore web, WebView2, c'è già. Windows 10 dovrebbe andare, ma non è provato.
+Serve Windows 11 a 64 bit. Il motore web, WebView2, c'è già; se manca, Hasty propone di installarlo con il programma di Microsoft. Windows 10 dovrebbe andare, ma non è provato.
 
 1. Scarica `hasty.exe` dall'[ultima versione](https://github.com/vincenzoallocca/hasty/releases/latest).
 2. Aprilo. Il file non è firmato, quindi Windows può mostrare un avviso.
@@ -71,7 +71,7 @@ Get-FileHash hasty.exe
 - **Dove:** un PC con Windows 11 e 8 GB, 29 dicembre 2026. Tre misure, con i due browser affiancati, profili nuovi e le stesse quattro pagine.
 - **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme, con il blocco della pubblicità acceso e le liste già scaricate. La parte della finestra viene da altre tre misure uguali.
 - **Chrome** è misurato come arriva, con le estensioni che Google include. Spegnendole, in una sola misura di prima della 0.1.5, ha usato 307, 404 e 415 MB.
-- **Tornare indietro** è immediato perché le ultime due pagine restano pronte per due minuti: intanto possono occupare circa 85 MB in più, non compresi qui sopra.
+- **Indietro immediato** c'è solo scegliendo “Prestazioni”: le ultime due pagine restano pronte per due minuti e intanto possono occupare circa 85 MB in più, non compresi qui sopra.
 - **Sospendere le schede** le ferma, ma da solo libera pochi megabyte: il guadagno viene da quelle scaricate o non ancora caricate.
 
 Per rifare la misura:
@@ -97,7 +97,7 @@ Il numero nella barra è la memoria in uso. Un clic apre la pagina che la spiega
 
 ![La pagina Memoria, con il peso della finestra e di ogni parte del motore](docs/img/memory.png)
 
-Le schede che non guardi vengono sospese dopo 5 minuti e poi scaricate. Mai se suonano o usano microfono, fotocamera, schermo, una chiamata o un video in finestra; mai scaricate se ci hai scritto. Una scheda scaricata torna allo stesso punto della pagina, con Indietro e Avanti.
+Le schede che non guardi vengono sospese dopo 5 minuti e poi scaricate, prima se la memoria del computer sta finendo e cominciando da quella che non guardi da più tempo. Mai se suonano o usano microfono, fotocamera, schermo, una chiamata o un video in finestra; mai scaricate se ci hai scritto. Una scheda scaricata torna allo stesso punto della pagina, con Indietro e Avanti.
 
 ### Chiaro, scuro e privato
 
@@ -113,7 +113,7 @@ Una finestra privata è rosso scuro in entrambi i temi, così non la confondi co
 |---|---|
 | **Schede** | Riordino, chiusura con il clic centrale, menu con il tasto destro, elenco (`Ctrl+Maiusc+A`), riapertura, sessione ripresa all'avvio. Un link aperto con `Ctrl` o con la rotella resta dietro. |
 | **Password** | Le salva, le scrive da solo nei siti, le cerchi e le modifichi nella pagina Password. Si importano con un clic da Firefox e, dove il browser lo permette, da Chrome, Edge, Brave e Opera; altrimenti da un file CSV. |
-| **Indietro e Avanti** | Le ultime due pagine tornano subito e com'erano, con il punto in cui eri e il testo scritto. |
+| **Uso della memoria** | Tre modi, nelle Impostazioni. “Equilibrato” è quello di partenza; “Risparmio” scarica prima le schede ferme; “Prestazioni” le tiene pronte e, con Indietro, mostra subito le ultime due pagine com'erano, grazie a una funzione ancora sperimentale del motore. |
 | **Preferiti** | Al primo avvio arrivano con un clic da Chrome o Edge, senza modificare i loro file. Importa ed esporta il file HTML di qualsiasi browser. |
 | **Pubblicità** | Ferma annunci, tracciatori e finestre pubblicitarie, anche nelle finestre private, con le liste di EasyList e uBlock Origin aggiornate ogni giorno. Toglie anche i riquadri vuoti. Lo scudo nella barra (`Ctrl+Maiusc+B`) dice quante richieste ha fermato e lo spegne su un sito o ovunque. |
 | **Permessi** | Fotocamera, microfono, posizione e notifiche: ogni sito deve chiedere. Le risposte si rivedono dalle Impostazioni. |
@@ -193,6 +193,7 @@ Servono [Rust](https://rustup.rs) e i Visual Studio Build Tools (C++).
 ```powershell
 cargo build --release
 .\target\release\hasty.exe
+cargo build --profile prova   # per provare una modifica: 2 secondi invece di 40, in target\prova
 ```
 
 I controlli provano il browser vero, con profili temporanei e senza usare mouse e tastiera:
@@ -205,6 +206,7 @@ node tests\faults.mjs target\release\hasty.exe  # il motore che cade o si ferma:
 node tests\shield.mjs target\release\hasty.exe web   # il blocco della pubblicità: serve la rete
 node tests\sites.mjs target\release\hasty.exe   # una dozzina di siti veri: serve la rete
 powershell -File tests\a11y.ps1 -Exe target\release\hasty.exe   # nomi, tastiera e lettore di schermo
+node tests\bench.mjs target\release\hasty.exe   # tempi, memoria e CPU, con pagine sue: circa otto minuti
 powershell -File tests\memory.ps1 -Kind hasty -Exe target\release\hasty.exe
 ```
 

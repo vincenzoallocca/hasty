@@ -3,8 +3,9 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -14,6 +15,8 @@ pub struct Settings {
     pub search: String,
     /// Minutes before a background tab sleeps; 0 turns it off.
     pub sleep_after: u64,
+    /// 0 balanced, 1 saves memory, 2 keeps pages ready: see `rules::rest`.
+    pub mode: i32,
     pub restore: bool,
     pub block_ads: bool,
     /// The engine's own tracking prevention: 0 off, 1 basic, 2 balanced, 3 strict.
@@ -38,6 +41,7 @@ impl Default for Settings {
         Self {
             search: SEARCH[0].1.into(),
             sleep_after: 5,
+            mode: 0,
             restore: true,
             block_ads: true,
             tracking: 2,
@@ -86,11 +90,15 @@ pub struct Session {
     pub window: Option<[i32; 5]>,
 }
 
+#[derive(Clone)]
 pub struct Store {
     pub dir: PathBuf,
 }
 
 const HISTORY_MAX: usize = 5000;
+
+/// The history is also read in a thread, which may shorten it: a visit written meanwhile would be lost.
+static HISTORY: Mutex<()> = Mutex::new(());
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -139,6 +147,7 @@ impl Store {
     pub fn add_visit(&self, page: &Page) -> io::Result<()> {
         let mut line = serde_json::to_vec(page)?;
         line.push(b'\n');
+        let _one = HISTORY.lock();
         // One write per line, so two windows never mix theirs.
         fs::OpenOptions::new().create(true).append(true).open(self.dir.join("history.jsonl"))?.write_all(&line)
     }
@@ -148,17 +157,31 @@ impl Store {
         self.read_history().unwrap_or_default()
     }
 
+    /// The latest pages, for who needs only a few: the whole history takes tens of milliseconds.
+    pub fn recent(&self) -> Vec<Page> {
+        const END: u64 = 64 * 1024;
+        let end = || {
+            let mut f = fs::File::open(self.dir.join("history.jsonl"))?;
+            let cut = f.metadata()?.len().saturating_sub(END);
+            f.seek(SeekFrom::Start(cut))?;
+            let mut text = Vec::new();
+            f.read_to_end(&mut text)?;
+            // The first line is only the end of one, and says nothing.
+            io::Result::Ok((distinct(&text.split(|b| *b == b'\n').collect::<Vec<_>>()), cut > 0))
+        };
+        let (list, more) = end().unwrap_or_default();
+        if more && list.len() < 24 { self.history() } else { list }
+    }
+
+    pub fn has_history(&self) -> bool {
+        fs::metadata(self.dir.join("history.jsonl")).is_ok_and(|m| m.len() > 0)
+    }
+
     pub fn read_history(&self) -> io::Result<Vec<Page>> {
+        let _one = HISTORY.lock();
         let text = bytes(&self.dir.join("history.jsonl"))?.unwrap_or_default();
         let lines: Vec<&[u8]> = text.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
-        let mut seen = std::collections::HashSet::new();
-        let list: Vec<Page> = lines
-            .iter()
-            .rev()
-            .filter_map(|l| serde_json::from_slice::<Page>(l).ok())
-            .filter(|p| seen.insert(p.url.clone()))
-            .take(HISTORY_MAX)
-            .collect();
+        let list = distinct(&lines);
         if lines.len() > HISTORY_MAX * 2 {
             let _ = self.write_history(&list);
         }
@@ -173,6 +196,12 @@ impl Store {
         }
         write_whole(&self.dir.join("history.jsonl"), &out)
     }
+}
+
+/// Newest first, each address once.
+fn distinct(lines: &[&[u8]]) -> Vec<Page> {
+    let mut seen = std::collections::HashSet::new();
+    lines.iter().rev().filter_map(|l| serde_json::from_slice::<Page>(l).ok()).filter(|p| seen.insert(p.url.clone())).take(HISTORY_MAX).collect()
 }
 
 fn bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -320,6 +349,25 @@ mod tests {
         fs::write(s.dir.join("settings.json"), "{ half").unwrap();
         assert_eq!(s.load::<Settings>("settings.json"), Settings::default());
         assert_eq!(fs::read_to_string(s.dir.join("settings.bad")).unwrap(), "{ half");
+        fs::remove_dir_all(s.dir).unwrap();
+    }
+
+    #[test]
+    fn the_latest_pages_are_those_of_the_whole_history() {
+        let s = temp("recent");
+        assert!(s.recent().is_empty() && !s.has_history());
+        for i in 0..3000 {
+            s.add_visit(&page(&format!("https://a/{}", i % 2900))).unwrap();
+        }
+        let (some, all) = (s.recent(), s.history());
+        assert!(s.has_history() && some.len() > 24 && some.len() < all.len() && some[..] == all[..some.len()]);
+        // One page opened again and again leaves few others at the end.
+        for _ in 0..3000 {
+            s.add_visit(&page("https://b/")).unwrap();
+        }
+        assert_eq!(s.recent().len(), 2901);
+        s.write_history(&[]).unwrap();
+        assert!(!s.has_history());
         fs::remove_dir_all(s.dir).unwrap();
     }
 

@@ -1,5 +1,5 @@
 // Everyday use on the real EXE: node tests/use.mjs <hasty.exe> [part…]
-// Parts: tabs back leave zoom links media access print download rest keeps returns passwords imports lists limits. All of them take a few minutes, with a local
+// Parts: tabs back memory leave zoom links media access print download rest keeps returns passwords imports lists limits. All of them take a few minutes, with a local
 // site, one debug port and data folders of its own; no network, and the real keyboard and mouse stay free.
 import { createServer } from 'node:http';
 import { createServer as secure } from 'node:https';
@@ -109,6 +109,27 @@ const parts = {
     check('it closes', await b.stop() === 0, b.app.exitCode);
   },
 
+  /// How it works with memory, and with an engine that is missing or shared with a window in another mode.
+  async memory() {
+    const folder = (name, mode) => { const d = join(b.data, 'profili', name); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'impostazioni.json'), JSON.stringify({ import_seen: true, welcome: false, mode })); };
+    const names = ['uno', 'due', 'tre', 'quattro'], open = names.map(n => `${base}/${n}`), asleep = async () => (await b.targets()).filter(t => t.url.startsWith(base)).length;
+    // Balanced and short of memory: one tab at a time, the longest unseen first, and what was written stays.
+    folder('Principale', 0); await b.start(['--minute=2', '--free=15', ...open]); await b.tabsAre('*quattro') || await until(async () => (await b.tabs())[3] === '*quattro');
+    for (const i of [2, 0, 1]) { await b.select(i); await b.page(open[i]); await wait(700); }
+    await b.write(open[1], 'a mano'); await wait(300); await b.select(3); await wait(300);
+    const gone = [], left = new Set(names); await until(async () => { const here = (await b.targets()).map(t => t.url); for (const n of left) if (!here.includes(`${base}/${n}`)) { left.delete(n); gone.push(n); } return gone.length === 2; }, 70000);
+    check('short of memory, the tab unseen the longest goes first', gone.join() === 'tre,uno', gone); await wait(11000);
+    check('…never the one written in, nor the one on screen', await asleep() === 2, await asleep()); await b.select(1); check('…whose words are still there', await until(() => b.on(open[1], `document.querySelector('#t').value==='a mano'`), 5000));
+    await b.select(2); check('…and one that went comes back', await b.page(open[2], 8000)); await b.stop();
+    // The fast mode keeps them all while there is room.
+    folder('Principale', 2); await b.start(['--minute=1', '--free=50', open[0], open[1]]); await b.page(open[1]); await b.select(0); await b.page(open[0]); await wait(32000); check('the fast mode lets nothing go while there is room', await asleep() === 2, await asleep());
+    // Another profile, in the balanced mode, while that one is open: the engine is one for both.
+    folder('Altro', 0); const first = b.app, h = b.h; await b.start(['--profile=Altro', `${base}/insieme`]);
+    check('a window in another mode shares the engine already open', await b.page(`${base}/insieme`, 8000), await b.ps(`Kind ${b.h} Text | % { $_.Current.Name }`)); await b.close(); await until(() => b.app.exitCode !== null, 10000); b.app = first; b.h = h; await b.stop();
+    // Without the engine it offers to bring it, and does nothing when told no.
+    const none = join(b.root, 'senza-motore'); mkdirSync(none, { recursive: true }); process.env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = none;
+    try { const started = b.start().catch(() => {}); const words = await b.box(7); check('without WebView2 it offers to install it', words.includes('Vuoi scaricarla da Microsoft'), words); check('…and told no, ends', await until(() => b.app.exitCode === 0, 5000), b.app.exitCode); await started; } finally { delete process.env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER; }
+  },
   async leave() {
     await b.start([`${base}/a`, `${base}/modulo`, `${base}/c`]); await b.select(1); await until(async () => (await b.tabs())[1] === '*modulo');
     const p = await b.talk(await b.page(`${base}/modulo`)); await p.click('#t'); await p.send('Input.insertText', { text: 'a mano' });
@@ -183,7 +204,7 @@ const parts = {
     const fields = () => until(async () => await b.ps(`@(Kind ${b.h} Edit | ? { $_.Current.ClassName -eq 'Textfield' }).Count`) === '2');
     const fill = async (...words) => { for (const [i, w] of words.entries()) await b.ps(`@(Kind ${b.h} Edit | ? { $_.Current.ClassName -eq 'Textfield' })[${i}].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('${w}')`); await press(0); };
     const press = i => b.ps(`@(Kind ${b.h} Button | ? { $_.Current.ClassName -eq 'MdTextButton' })[${i}].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()`);
-    await b.start([`${base}/a`]); await b.page(`${base}/a`); await b.type(`${base}/chiave`);
+    await b.start([`${base}/a`]); await b.tabsAre('*a'); await wait(500); await b.type(`${base}/chiave`);
     check('a site with a password asks for it', await fields()); await press(1);
     check('"Annulla" shows what the site says without it', await until(() => b.on(`${base}/chiave`, `document.body.innerText==='chiuso'`)));
     await b.key(0x74); await fields(); await fill('anna', 'sbagliata'); await wait(700); check('a wrong password asks again', await fields());
@@ -224,7 +245,7 @@ const parts = {
 
   // Back and Forward show the page as it was left, not one loaded again.
   async back() {
-    b.fresh('indietro'); const at = async () => { const p = await b.talk(await b.page('http')); const r = await p.run(`[location.pathname,window.mark??0,Math.round(devicePixelRatio*100),Math.round(scrollY),document.querySelector('#t').value]`); p.close(); return JSON.stringify(r); };
+    b.fresh('indietro'); const fast = () => { mkdirSync(join(b.data, 'profili/Principale'), { recursive: true }); writeFileSync(b.file('impostazioni.json'), '{"import_seen":true,"mode":2}'); }; fast(); const at = async () => { const p = await b.talk(await b.page('http')); const r = await p.run(`[location.pathname,window.mark??0,Math.round(devicePixelRatio*100),Math.round(scrollY),document.querySelector('#t').value]`); p.close(); return JSON.stringify(r); };
     await b.start([`${base}/uno`]); let p = await b.talk(await b.page(`${base}/uno`)); await wait(500); const plain = Math.round(await p.run('devicePixelRatio') * 100), big = Math.round(plain * 1.1);
     await b.key(0xbb, 1); await until(async () => await p.run('devicePixelRatio') * 100 > plain);
     await p.click('#t'); await p.send('Input.insertText', { text: 'a mano' }); await p.run(`window.mark=7;document.body.style.height='4000px';scrollTo(0,900)`); p.close();
@@ -457,11 +478,11 @@ const parts = {
     await click('[data-a=clear-history]'); await wait(300); check('clearing asks first', visits() !== ''); await wait(300); await click('[data-a=clear-history]'); check('…then clears', await until(() => visits() === ''), visits());
 
     const set = (k, v) => p.run(`{const c=document.querySelector('#${k}');c[c.type==='checkbox'?'checked':'value']=${JSON.stringify(v)};c.dispatchEvent(new Event('change',{bubbles:true}))}`);
-    const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', save_passwords: false, suggest: false };
+    const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', mode: '1', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', save_passwords: false, suggest: false };
     await p.send('Page.navigate', { url: 'hasty://impostazioni/' }); await wait(700); for (const [k, v] of Object.entries(all)) { await set(k, v); await wait(150); }
     p.close(); await wait(500); await b.stop(); await b.start(); await b.page(''); await wait(700); await b.key(0xbc, 1); p = await b.talk(await b.page('hasty://impostazioni/')); await wait(500);
     const kept = await p.run(`Object.fromEntries([...document.querySelectorAll('[data-k]')].map(c=>[c.id,c.type==='checkbox'?c.checked:c.value]))`);
-    check('every setting is there after a restart', JSON.stringify(kept) === JSON.stringify(Object.fromEntries(Object.keys(kept).map(k => [k, all[k]]))) && Object.keys(kept).length === 10, kept);
+    check('every setting is there after a restart', JSON.stringify(kept) === JSON.stringify(Object.fromEntries(Object.keys(kept).map(k => [k, all[k]]))) && Object.keys(kept).length === 11, kept);
     check('…the tabs are not brought back, and pages are dark', (await b.tabs()).length === 1 && await p.run(`matchMedia('(prefers-color-scheme:dark)').matches`), await b.tabs());
     await p.send('Page.navigate', { url: `${base}/zitta` }); await wait(900); check('…and nothing is written in the history', visits() === '', visits());
     p.close(); await b.stop();

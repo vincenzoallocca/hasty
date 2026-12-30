@@ -27,6 +27,10 @@ pub struct Args {
     pub data: Option<std::path::PathBuf>,
     /// Seconds in a minute of rest, for the checks: only who starts the program can shorten it.
     pub minute: u64,
+    /// Hundredths of the memory to be taken as free, for the checks.
+    pub free: Option<u64>,
+    /// Where to write how long the start took, for tests/bench.mjs.
+    pub times: Option<std::path::PathBuf>,
     pub open: Vec<String>,
 }
 
@@ -48,6 +52,10 @@ fn args(mut list: impl Iterator<Item = String>) -> Args {
             }
         } else if let Some(d) = s.strip_prefix("--data=") {
             a.data = Some(d.into());
+        } else if let Some(f) = s.strip_prefix("--times=") {
+            a.times = Some(f.into());
+        } else if let Some(n) = s.strip_prefix("--free=") {
+            a.free = n.parse().ok();
         } else if let Some(n) = s.strip_prefix("--minute=") {
             a.minute = n.parse().unwrap_or(60).clamp(1, 60);
         } else if !s.starts_with("--") {
