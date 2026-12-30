@@ -42,7 +42,7 @@ struct Part {
 }
 
 /// The buttons and the field, in reading order.
-const BAR: [Hit; 12] = [Hit::Plus, Hit::Back, Hit::Forward, Hit::Reload, Hit::Lock, Hit::Field, Hit::Zoom, Hit::Star, Hit::Shield, Hit::Memory, Hit::Menu, Hit::CloseNotice];
+const BAR: [Hit; 13] = [Hit::Plus, Hit::Back, Hit::Forward, Hit::Reload, Hit::Lock, Hit::Field, Hit::Zoom, Hit::Star, Hit::Shield, Hit::Memory, Hit::Menu, Hit::Act, Hit::CloseNotice];
 
 /// Everything in the window, in reading order. A part without a name is not there now.
 fn parts(look: &Look) -> Vec<Part> {
@@ -108,6 +108,7 @@ fn words(h: Hit, look: &Look) -> (String, &'static str) {
         Hit::Memory if !look.memory.is_empty() => return (format!("Memoria usata da finestra e motore: {}", look.memory), "Maiusc+Esc"),
         Hit::Memory => ("Memoria usata da finestra e motore", "Maiusc+Esc"),
         Hit::Menu => ("Menu", "F10"),
+        Hit::Act => (crate::paint::ACT, ""),
         Hit::CloseNotice => ("Chiudi avviso", ""),
         _ => ("", ""),
     };

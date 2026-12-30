@@ -100,6 +100,47 @@ pub fn among(url: &str, sites: &[String]) -> bool {
     sites.iter().any(|s| host.strip_suffix(s.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
 }
 
+/// What an address carries only to follow who opens it: names of whole parameters, besides `utm_…`.
+pub const TRACKERS: &[&str] = &[
+    "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "ttclid", "twclid", "li_fat_id", "igsh", "igshid",
+    "mc_cid", "mc_eid", "_hsenc", "_hsmi", "mkt_tok", "vero_id", "oly_anon_id", "oly_enc_id", "wickedid",
+];
+
+/// The address without them; what stays is the same letter by letter. `assets/press.js` does the same in the pages.
+pub fn clean(url: &str) -> String {
+    let (rest, mark) = url.find('#').map_or((url, ""), |i| url.split_at(i));
+    let Some((page, query)) = rest.split_once('?') else { return url.into() };
+    let site = host(url);
+    let shares = ["youtube.com", "youtu.be", "spotify.com"].iter().any(|s| site.strip_suffix(s).is_some_and(|r| r.is_empty() || r.ends_with('.')));
+    let name = |p: &str| p.split('=').next().unwrap_or("").to_ascii_lowercase();
+    // A signed address stops working if anything is taken away.
+    if query.split('&').any(|p| { let n = name(p); n.ends_with("signature") || n == "sig" || n == "hmac" }) {
+        return url.into();
+    }
+    let kept: Vec<&str> = query.split('&').filter(|p| { let n = name(p); !(n.starts_with("utm_") || TRACKERS.contains(&n.as_str()) || shares && n == "si") }).collect();
+    if kept.len() == query.split('&').count() {
+        return url.into();
+    }
+    format!("{page}{}{}{mark}", if kept.is_empty() { "" } else { "?" }, kept.join("&"))
+}
+
+/// Whether two addresses are the same page, wherever in it they lead.
+pub fn same_page(a: &str, b: &str) -> bool {
+    let bare = |u: &str| u.split('#').next().unwrap_or("").trim_end_matches('/').to_string();
+    bare(a) == bare(b)
+}
+
+/// What is said of a page its site no longer has.
+pub const LOST: &str = "Questa pagina non c'è più.";
+
+/// Where a copy of it may be; nothing for what only this computer or its network can open.
+pub fn archived(url: &str) -> Option<String> {
+    let site = host(url);
+    let web = url.starts_with("http://") || url.starts_with("https://");
+    let near = !site.contains('.') || site.parse::<IpAddr>().is_ok() || ["localhost", "local", "lan", "home", "internal", "arpa"].contains(&site.rsplit('.').next().unwrap_or(""));
+    (web && !near && !among(url, &["archive.org".into()])).then(|| format!("https://web.archive.org/web/2/{}", url.split('#').next().unwrap_or("")))
+}
+
 /// What the address bar shows while it is not being edited.
 pub fn pretty(url: &str) -> &str {
     let s = url.strip_prefix("https://").unwrap_or(url);
@@ -226,6 +267,10 @@ pub enum Cmd {
     SleepOthers, Mute, Quit, Print, Find, TabList, Menu, Help, Passwords, Shield,
     /// 1 larger, -1 smaller, 0 as the site made it.
     Zoom(i8),
+    /// The films of the page: 1 faster, -1 slower.
+    Speed(i8),
+    /// Gives back the right click and copying to a page that takes them away.
+    Unlock,
     /// From the page to the tabs, to the bar, and round again; true goes the other way.
     Area(bool),
 }
@@ -249,7 +294,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
         (true, true, _) => match c {
             'T' => ReopenTab, 'N' => PrivateWindow, 'O' => Bookmarks, '\t' => PrevTab,
             'R' => HardReload, 'M' => Mute, 'Q' => Quit, 'W' => Quit, 'I' => DevTools, 'A' => TabList, 'B' => Shield,
-            '\u{bb}' => Zoom(1),
+            '\u{bb}' => Zoom(1), '\u{be}' => Speed(1), '\u{bc}' => Speed(-1),
             _ => return None,
         },
         (false, false, true) => match c {
@@ -363,6 +408,33 @@ pub fn again(falls: &mut Vec<u64>, now: u64) -> bool {
 mod tests {
     use super::*;
     const S: &str = "https://s.example/?q={q}";
+
+    #[test]
+    fn clean_addresses() {
+        for (dirty, want) in [
+            ("https://a.it/x?utm_source=n&id=3&fbclid=Z#p", "https://a.it/x?id=3#p"),
+            ("https://a.it/x?UTM_Medium=n", "https://a.it/x"),
+            ("https://a.it/?q=caff%C3%A8+utm_source&b=&c", "https://a.it/?q=caff%C3%A8+utm_source&b=&c"),
+            ("https://a.it/x?my_gclid=1&utmost=2", "https://a.it/x?my_gclid=1&utmost=2"),
+            ("https://a.it/x#?utm_source=n", "https://a.it/x#?utm_source=n"),
+            ("https://youtu.be/abc?si=xyz&t=12", "https://youtu.be/abc?t=12"),
+            ("https://notyoutu.be/abc?si=xyz", "https://notyoutu.be/abc?si=xyz"),
+            ("https://b.it/f?utm_source=n&X-Amz-Signature=9", "https://b.it/f?utm_source=n&X-Amz-Signature=9"),
+            ("https://a.it/perché?gclid=1&è=1", "https://a.it/perché?è=1"),
+        ] {
+            assert_eq!(clean(dirty), want);
+        }
+    }
+
+    #[test]
+    fn pages_already_open_and_pages_gone() {
+        assert!(same_page("https://a.it/", "https://a.it") && same_page("https://a.it/x#uno", "https://a.it/x#due"));
+        assert!(!same_page("https://a.it/x", "https://a.it/x?p=2") && !same_page("https://a.it/x", "https://a.it/X"));
+        assert_eq!(archived("https://a.it/x?p=2#z").as_deref(), Some("https://web.archive.org/web/2/https://a.it/x?p=2"));
+        for near in ["http://127.0.0.1/x", "http://[::1]/x", "http://localhost/x", "http://nas/x", "http://nas.local/x", "https://web.archive.org/web/2/x", "file:///C:/x", "hasty://aiuto/", ""] {
+            assert_eq!(archived(near), None, "{near}");
+        }
+    }
 
     #[test]
     fn addresses_and_searches() {

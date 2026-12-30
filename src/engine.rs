@@ -192,7 +192,7 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
                 a.WebErrorStatus(&mut why)?;
                 a.cast::<ICoreWebView2NavigationCompletedEventArgs2>()?.HttpStatusCode(&mut code)?;
             }
-            if !app().on_loaded(id, trip, ok, if ok || code != 0 { "" } else { fault(why) }) {
+            if !app().on_loaded(id, trip, ok, if matches!(code, 404 | 410) { crate::rules::LOST } else if ok || code != 0 { "" } else { fault(why) }) {
                 // Another address was entered meanwhile: this is the old one giving way.
                 return Ok(());
             }
@@ -261,6 +261,7 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
         })), &mut t)?;
         view.AddScriptToExecuteOnDocumentCreated(WATCH, None)?;
         view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(LOGIN), None)?;
+        view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(app().press_script()), None)?;
         if let Ok(v) = view.cast::<ICoreWebView2_4>() {
             v.add_FrameCreated(&FrameCreatedEventHandler::create(Box::new(move |_, args| {
                 args.map_or(Ok(()), |a| listen(id, &a.Frame()?))
@@ -727,6 +728,7 @@ fn heard(id: u32, what: &str, from: &str, place: Place) {
 /// Listens to a frame and to those inside it, which the page's own event leaves out.
 fn listen(id: u32, frame: &ICoreWebView2Frame) -> Result<()> {
     let mut t = 0i64;
+    app().on_frame(id, frame);
     unsafe {
         frame.cast::<ICoreWebView2Frame2>()?.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |f, args| {
             if let (Some(a), Some(f)) = (args, f) {
@@ -737,6 +739,22 @@ fn listen(id: u32, frame: &ICoreWebView2Frame) -> Result<()> {
         frame.cast::<ICoreWebView2Frame7>()?.add_FrameCreated(&FrameChildFrameCreatedEventHandler::create(Box::new(move |_, args| {
             args.map_or(Ok(()), |a| listen(id, &a.Frame()?))
         })), &mut t)
+    }
+}
+
+pub type Frame = ICoreWebView2Frame;
+
+pub fn gone(frame: &Frame) -> bool {
+    let mut b = BOOL(0);
+    unsafe { frame.IsDestroyed(&mut b) }.is_err() || b.as_bool()
+}
+
+/// Runs what was asked for with a command in the page and in its frames, those of other sites too.
+pub fn everywhere(view: &View, frames: &[Frame], js: &str) {
+    let js = HSTRING::from(js);
+    let _ = unsafe { view.ExecuteScript(&js, None) };
+    for f in frames.iter().filter(|f| !gone(f)) {
+        let _ = f.cast::<ICoreWebView2Frame2>().and_then(|f| unsafe { f.ExecuteScript(&js, None) });
     }
 }
 

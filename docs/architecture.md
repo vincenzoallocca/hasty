@@ -46,6 +46,14 @@ The engine is started as WebView2 comes, with no option of Chromium's. The one e
 
 The cost of the choice: it is Chromium underneath, and its memory is the engine's, not ours to shrink. What the browser can do is start fewer engine processes and rest the ones nobody looks at. Servo is worth another look when it has a sandbox on Windows: only `engine.rs` would change.
 
+## Links and pages
+
+`assets/press.js` is in every page and works only at a press. It asks the engine (speculation rules) for the page of a link as the button goes down: the page comes sooner by as long as the press lasts. It leaves alone links that act (sign out, delete), files, new tabs and, after the first, the sites that change their pages by themselves. The engine does it only over https and, for another site, only when that site has no cookies here. The blocker's scripts are still there first: `tests/shield.mjs` looks.
+
+It also takes away what an address carries only to follow who opens it, as `rules::clean` does for the bar: one list, `rules::TRACKERS`, for both. An address that is signed stays whole.
+
+`App::visit` asks before opening from the bar or the start page an address another tab has; links in pages never ask. A page answered with 404 or 410 has a line with a button for the Internet Archive (`rules::archived`): nothing is sent before it is pressed, and nothing is offered for addresses of this computer or its network. `assets/speed.js` and `assets/unlock.js` run only when asked for, in the frames of other sites too: a tab keeps its frames for that (`Tab::frames`).
+
 ## Memory
 
 1. The window draws the start page itself. Behind it the tab's page area is made at once and kept aside (`Tab::spare`), because starting the engine takes longer than a search does; the first address entered takes it. It costs an empty window about 140 MB.

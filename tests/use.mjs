@@ -1,5 +1,5 @@
 // Everyday use on the real EXE: node tests/use.mjs <hasty.exe> [part…]
-// Parts: tabs back memory leave zoom links media access print download rest keeps returns passwords imports lists limits. All of them take a few minutes, with a local
+// Parts: tabs back memory press handy leave zoom links media access print download rest keeps returns passwords imports lists limits. All of them take a few minutes, with a local
 // site, one debug port and data folders of its own; no network, and the real keyboard and mouse stay free.
 import { createServer } from 'node:http';
 import { createServer as secure } from 'node:https';
@@ -13,7 +13,28 @@ import { Browser, check, failed, until, wait } from './live.mjs';
 const [exe, ...only] = process.argv.slice(2), b = new Browser(exe, 9334, 'uso');
 const big = randomBytes(3 << 20), sum = f => createHash('sha256').update(f).digest('hex');
 let longest = 0, drip;
+// Pages for a link that is fetched as it is pressed: what was asked for, and whether ahead of the click.
+const asked = [];
+const press = (q, a) => {
+  const [path, how = ''] = q.url.split('?'); asked.push([path.slice(6) + (how && '?' + how), !!q.headers['sec-purpose'], Date.now()]);
+  a.setHeader('content-type', 'text/html; charset=utf-8');
+  if (how === 'severo') a.setHeader('content-security-policy', "script-src 'self'"); if (how === 'nonce') a.setHeader('content-security-policy', "script-src 'nonce-abc'");
+  if (path === '/premi/no' && q.headers['sec-purpose']) { a.statusCode = 503; return a.end('dopo'); }
+  if (path === '/premi/file') { a.setHeader('content-disposition', 'attachment; filename=premuto.bin'); return a.end('dati'); }
+  const l = (id, to, more = '') => `<p><a id=${id} href="${to}" ${more} style="font-size:20px">${id}</a>`;
+  a.end(`<!DOCTYPE html><title>${path.slice(7)}</title><script nonce=abc>window.x=1</script>${l('via', '/premi/arrivo')}${l('esci', '/premi/logout')}${l('salva', '/premi/arrivo', 'download')}${l('nuova', '/premi/arrivo', 'target=_blank')}${l('qui', '#fondo')}${l('no', '/premi/no')}${l('file', '/premi/file')}${l('altrove', other + '/premi/altrove')}<p id=fuori>testo`);
+};
 const pdf = () => { const o = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]>>'], at = []; let s = '%PDF-1.4\n'; o.forEach((x, i) => { at.push(s.length); s += `${i + 1} 0 obj\n${x}\nendobj\n`; }); return `${s}xref\n0 4\n0000000000 65535 f \n${at.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('')}trailer<</Size 4/Root 1 0 R>>\nstartxref\n${s.length}\n%%EOF`; };
+// Pages for what helps with a site that is gone, that forbids copying, or that has films.
+const silence = Buffer.alloc(44 + 80000); silence.write('RIFF'); silence.writeUInt32LE(36 + 80000, 4); silence.write('WAVEfmt ', 8); [[16, 16, 4], [20, 1, 2], [22, 1, 2], [24, 8000, 4], [28, 16000, 4], [32, 2, 2], [34, 16, 2]].forEach(([at, n, size]) => silence.writeUIntLE(n, at, size)); silence.write('data', 36); silence.writeUInt32LE(80000, 40);
+const handy = (q, a) => {
+  const name = q.url.slice(8).split(/[?#]/)[0];
+  if (name === 'suono') { a.setHeader('content-type', 'audio/wav'); a.setHeader('content-length', silence.length); return a.end(silence); }
+  a.setHeader('content-type', 'text/html; charset=utf-8'); if (name === 'sparita') a.statusCode = 404;
+  const film = '<video id=v src="/comodo/suono" muted loop autoplay controls></video>';
+  a.end(`<!DOCTYPE html><title>${name}</title>` + (name === 'chiusa' ? `<style>*{user-select:none}</style><body oncontextmenu="return false" oncopy="return false"><p id=p>da copiare<p><input id=t><script>window.heard=[];for(const k of ['contextmenu','copy','paste','selectstart'])window.addEventListener(k,e=>{e.preventDefault();heard.push(k)},true)</script>`
+    : name === 'film' ? `${film}<iframe id=f src="${other}/comodo/dentro"></iframe>` : name === 'dentro' ? film : `<a id=l href="/comodo/arrivo?utm_source=n&id=3&fbclid=Z#p" style="font-size:30px">vai</a><p>${name}`));
+};
 const site = createServer({ maxHeaderSize: 200000 }, (q, a) => {
   longest = Math.max(longest, q.url.length);
   if (q.url === '/big') { a.setHeader('content-disposition', 'attachment; filename=grande.bin'); a.setHeader('content-length', big.length); return a.end(big); }
@@ -23,6 +44,8 @@ const site = createServer({ maxHeaderSize: 200000 }, (q, a) => {
     a.write(big.subarray(0, big.length / 2)); drip = () => a.end(big.subarray(big.length / 2)); return;
   }
   if (q.url === '/chiave' && q.headers.authorization !== 'Basic ' + Buffer.from('anna:segreta').toString('base64')) { a.statusCode = 401; a.setHeader('www-authenticate', 'Basic realm="prova"'); return a.end('chiuso'); }
+  if (q.url.startsWith('/premi')) return press(q, a);
+  if (q.url.startsWith('/comodo/')) return handy(q, a);
   const name = decodeURIComponent(q.url.slice(1).split(/[?#]/)[0]) || 'casa';
   a.setHeader('content-type', 'text/html; charset=utf-8');
   if (name === 'modulo') a.write('<!DOCTYPE html><script>onbeforeunload=()=>"aspetta"</script>');
@@ -129,6 +152,58 @@ const parts = {
     // Without the engine it offers to bring it, and does nothing when told no.
     const none = join(b.root, 'senza-motore'); mkdirSync(none, { recursive: true }); process.env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = none;
     try { const started = b.start().catch(() => {}); const words = await b.box(7); check('without WebView2 it offers to install it', words.includes('Vuoi scaricarla da Microsoft'), words); check('…and told no, ends', await until(() => b.app.exitCode === 0, 5000), b.app.exitCode); await started; } finally { delete process.env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER; }
+  },
+  /// A link is fetched as it is pressed, once, and only when that is safe.
+  async press() {
+    await b.start([`${base}/premi/uno`]); const p = await b.talk(await b.page(`${base}/premi/uno`));
+    const go = async to => { await p.send('Page.navigate', { url: `${base}/premi/${to}` }); await until(() => p.run(`location.href==='${base}/premi/${to}'&&document.readyState==='complete'`), 5000); await wait(250); asked.length = 0; };
+    const mouse = async (type, css, more = {}) => { const [x, y] = await p.run(`(()=>{const r=document.querySelector('${css}').getBoundingClientRect();return [r.x+8,r.y+8]})()`); await p.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, ...more }); };
+    const down = async (css, more) => { await mouse('mousePressed', css, more); await wait(400); return asked.map(a => a[0] + (a[1] ? ' prima' : '')).join(); }, up = (css, more) => mouse('mouseReleased', css, more), at = to => until(() => p.run(`location.href==='${to}'&&document.readyState==='complete'`), 5000);
+    await go('uno'); check('a link is fetched as it is pressed', await down('#via') === '/arrivo prima', asked); await up('#via'); check('…and opens, asked for once', await at(`${base}/premi/arrivo`) && asked.length === 1, asked);
+    await go('uno?nonce'); check('…on a site that allows only its own scripts too', await down('#via') === '/arrivo prima', asked); await up('#via'); await at(`${base}/premi/arrivo`);
+    await go('uno?severo'); await down('#via'); await up('#via'); check('…and where the site refuses, it opens all the same', await at(`${base}/premi/arrivo`) && asked.filter(a => !a[1]).length <= 1, asked);
+    for (const [id, why, more] of [['esci', 'one that signs out waits for the click'], ['salva', 'so does a file to save'], ['nuova', 'and one for a new tab'], ['qui', 'and a place in the same page'], ['via', 'and one pressed with Ctrl', { modifiers: 2 }]]) { await go('uno'); check(why, await down(`#${id}`, more) === '', asked); await up('#fuori', more); }
+    await go('uno'); await down('#via'); await up('#fuori'); await wait(200); check('let go elsewhere, nothing opens', await p.run('location.pathname') === '/premi/uno'); asked.length = 0; await down('#via'); await up('#via'); check('…and the next click has a page asked for again', await at(`${base}/premi/arrivo`) && asked.length === 1, asked);
+    await go('uno'); await down('#no'); await up('#no'); check('a server that answers only to clicks is asked again', await at(`${base}/premi/no`) && await until(() => p.run(`document.querySelector('#via')!==null`)), asked);
+    await go('uno'); await down('#altrove'); await up('#altrove'); check('a link to another site opens', await at(`${other}/premi/altrove`) && asked.length === 1, asked);
+    await go('uno'); await p.run(`document.addEventListener('click',e=>e.preventDefault())`); await down('#via'); await up('#via'); await wait(100); asked.length = 0; await down('#via'); await up('#via'); check('a site that changes its pages by itself is left alone after the first', !asked.length, asked);
+    await go('uno'); await down('#file'); await up('#file'); check('a link that turns out to be a file is saved', await until(() => asked.some(a => a[0] === '/file' && !a[1]) || asked.length === 1, 5000), asked); await wait(500);
+    check('…once', asked.filter(a => !a[1]).length <= 1, asked); p.close(); await b.stop();
+  },
+  /// Clean addresses, a page already open, one that is gone, one that forbids copying, films faster and slower.
+  async handy() {
+    const at = `${base}/comodo`; await b.start([`${at}/uno`, `${at}/due`]); await b.tabsAre('uno|*due') || await until(async () => (await b.tabs())[1] === '*due');
+    let p = await b.talk(await b.page(`${at}/due`)); await wait(300);
+    await p.click('#l'); check('a link in a page loses what follows you, and nothing else', await until(() => p.run(`location.href==='${at}/arrivo?id=3#p'`), 5000), await p.run('location.href')); p.close();
+    await b.type(`${at}/tre?utm_campaign=x&n=1`); check('…and so does an address written in the bar', await b.page(`${at}/tre?n=1`, 5000), await b.bar());
+    // Held open by the test, the clipboard keeps what the user has in it: only what the bar gives up is seen.
+    const bar = await b.edit(); await b.letters(''); await b.ps(`[void][H]::SendMessage([IntPtr]${bar},0xC,[IntPtr]::Zero,'giornale.example/x?utm_source=n&id=3')`); await b.post(0xB1, 0, -1, bar);
+    await b.ps(`Add-Type -Name Clip -Namespace T -MemberDefinition '[DllImport("user32.dll")]public static extern bool OpenClipboard(IntPtr h);[DllImport("user32.dll")]public static extern bool CloseClipboard();'; if([T.Clip]::OpenClipboard([IntPtr]::Zero)){ [void][H]::SendMessage([IntPtr]${bar},0x301,[IntPtr]::Zero,[IntPtr]::Zero); [void][T.Clip]::CloseClipboard() }`);
+    check('…and one copied whole from it', await b.bar() === 'giornale.example/x?id=3', await b.bar()); await b.key(0x1b, 0, bar);
+    // Already open in the first tab.
+    const tre = `${at}/tre?n=1`, ask = async line => { await b.type(`${at}/uno#fondo`); const m = await b.menu(); await b.pick(line); await wait(500); return m.map(l => l.trim()); };
+    const m = await ask(); check('an address open in another tab: it asks which one', m.join('|') === 'Vai alla scheda già aperta|Apri qui lo stesso', m); check('…and Esc changes nothing', (await b.tabs())[1].startsWith('*') && !!await b.page(tre), await b.tabs()); await b.key(0x1b, 0, bar);
+    await ask(0); check('…the first goes to that tab', await b.tabsAre('*uno|tre'), await b.tabs()); await b.select(1); await wait(300);
+    await ask(1); check('…the second opens it here too', await b.tabsAre('uno|*uno'), await b.tabs());
+    await b.key('T', 1); await until(async () => (await b.tabs()).length === 3); await ask(0); check('…and an empty tab left behind is closed', await b.tabsAre('*uno|uno'), await b.tabs());
+    // Its right click and its copying are its own to forbid, until asked for.
+    await b.type(`${at}/chiusa`); p = await b.talk(await b.page(`${at}/chiusa`)); await wait(400);
+    const free = () => p.run(`(()=>{const go=(k,e)=>document.querySelector('#p').dispatchEvent(e??new Event(k,{bubbles:true,cancelable:true}));return [go('contextmenu'),go('copy'),go('paste'),getComputedStyle(document.querySelector('#p')).userSelect]})()`);
+    const before = await free(); await b.post(0x111, 123); await wait(500); const after = await free();
+    check('a page that forbids the right click and copying is freed when asked', JSON.stringify([before, after]) === '[[false,false,false,"none"],[true,true,true,"text"]]', [before, after]);
+    check('…and what else it hears, it can still refuse', await p.run(`(()=>{addEventListener('submit',e=>e.preventDefault());return dispatchEvent(new Event('submit',{cancelable:true}))})()`) === false); p.close();
+    // One film in the page, one in a frame of another site.
+    await b.type(`${at}/film`); p = await b.talk(await b.page(`${at}/film`)); const inner = await b.talk(await until(async () => (await b.targets('iframe')).find(t => t.url.includes('/comodo/dentro'))));
+    await until(async () => await p.run('!v.paused&&v.readyState>1') && await inner.run('!v.paused&&v.readyState>1')); const pace = async () => [await p.run('v.playbackRate'), await inner.run('v.playbackRate')].join();
+    await b.key(0xbe, 3); check('Ctrl+Maiusc+. plays faster, in a frame of another site too', await until(async () => await pace() === '1.25,1.25', 3000), await pace()); check('…and says how much', await p.run(`document.querySelector('[role=status]')?.textContent`) === '1,25×');
+    await b.key(0xbc, 3); await b.key(0xbc, 3); check('Ctrl+Maiusc+, slower', await until(async () => await pace() === '0.75,0.75', 3000), await pace()); for (let i = 0; i < 12; i++) await b.key(0xbe, 3); check('…never past 4', await until(async () => await pace() === '4,4', 3000), await pace());
+    await wait(1200); check('…and nothing is left on the page', await p.run(`document.querySelector('[role=status]')`) === null); inner.close(); p.close(); await b.stop();
+    // Gone: nothing leaves before the press. The archive leads nowhere here.
+    b.fresh('sparita'); const far = `http://giornale.example:${port}/comodo`; await b.start([`${base}/a`], { flags: '--host-resolver-rules="MAP giornale.example 127.0.0.1, MAP web.archive.org ~NOTFOUND"' }); await b.tabsAre('*a'); await wait(500);
+    await b.type(`${at}/sparita`); await b.page(`${at}/sparita`); await wait(700); check('a page missing on this computer offers nothing', !await b.has('Cerca una copia salvata'));
+    await b.type(`${far}/sparita`); check('a page that is gone says so, with where a copy may be', await b.says('Questa pagina non c') && await b.has('Cerca una copia salvata')); check('…and stays where it is', (await b.bar()).startsWith('http://giornale.example'), await b.bar());
+    await b.invoke('Cerca una copia salvata'); check('…the button asks the archive', await until(async () => (await b.bar()).startsWith(`web.archive.org/web/2/${far}/sparita`), 6000), await b.bar());
+    await b.type(`${far}/uno`); await b.page(`${far}/uno`); await wait(500); check('…and the next page takes the line away', !await b.has('Cerca una copia salvata')); await b.stop();
   },
   async leave() {
     await b.start([`${base}/a`, `${base}/modulo`, `${base}/c`]); await b.select(1); await until(async () => (await b.tabs())[1] === '*modulo');
@@ -478,11 +553,11 @@ const parts = {
     await click('[data-a=clear-history]'); await wait(300); check('clearing asks first', visits() !== ''); await wait(300); await click('[data-a=clear-history]'); check('…then clears', await until(() => visits() === ''), visits());
 
     const set = (k, v) => p.run(`{const c=document.querySelector('#${k}');c[c.type==='checkbox'?'checked':'value']=${JSON.stringify(v)};c.dispatchEvent(new Event('change',{bubbles:true}))}`);
-    const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', mode: '1', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', save_passwords: false, suggest: false };
+    const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', mode: '1', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', save_passwords: false, suggest: false, clean: false };
     await p.send('Page.navigate', { url: 'hasty://impostazioni/' }); await wait(700); for (const [k, v] of Object.entries(all)) { await set(k, v); await wait(150); }
     p.close(); await wait(500); await b.stop(); await b.start(); await b.page(''); await wait(700); await b.key(0xbc, 1); p = await b.talk(await b.page('hasty://impostazioni/')); await wait(500);
     const kept = await p.run(`Object.fromEntries([...document.querySelectorAll('[data-k]')].map(c=>[c.id,c.type==='checkbox'?c.checked:c.value]))`);
-    check('every setting is there after a restart', JSON.stringify(kept) === JSON.stringify(Object.fromEntries(Object.keys(kept).map(k => [k, all[k]]))) && Object.keys(kept).length === 11, kept);
+    check('every setting is there after a restart', JSON.stringify(kept) === JSON.stringify(Object.fromEntries(Object.keys(kept).map(k => [k, all[k]]))) && Object.keys(kept).length === 12, kept);
     check('…the tabs are not brought back, and pages are dark', (await b.tabs()).length === 1 && await p.run(`matchMedia('(prefers-color-scheme:dark)').matches`), await b.tabs());
     await p.send('Page.navigate', { url: `${base}/zitta` }); await wait(900); check('…and nothing is written in the history', visits() === '', visits());
     p.close(); await b.stop();

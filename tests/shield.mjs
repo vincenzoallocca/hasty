@@ -14,7 +14,9 @@ const list = execFileSync('curl.exe', ['-sSL', '--compressed', '--retry', '3', '
 const [AD, BANNER, LATE, SOON] = [...list.matchAll(/^##\.([\w-]+)$/gm)].map(m => m[1]).filter(n => !spared.has(n));
 // A site that has rules of its own.
 const own = execFileSync('curl.exe', ['-sSL', '--compressed', '--retry', '3', 'https://ublockorigin.github.io/uAssets/filters/filters.min.txt'], { encoding: 'utf8', maxBuffer: 2 ** 26 }).match(/^([a-z]+\.(?:org|net|to))##\+js\(nowoif\)$/m)[1];
+let ahead = 0;
 const site = createServer((q, a) => {
+  if (q.url === '/altra' && q.headers['sec-purpose']) ahead++;
   if (q.url.startsWith('/p.gif')) { a.setHeader('content-type', 'image/gif'); a.setHeader('cache-control', 'no-store'); return a.end(gif); }
   if (q.url === '/dati') { a.setHeader('content-type', 'application/json'); return a.end('{"ads":[1],"film":"ok"}'); }
   if (q.url === '/righe') return a.end('{"ads":1,"a":1}\n{"b":2}');
@@ -113,6 +115,12 @@ try {
   check('…and when they come later', await p.run(shown('#tardi')) === false);
   check('a script the site needs is replaced, not refused', await p.run(load('https://www.googletagservices.com/tag/js/gpt.js')) === 'loaded' && await p.run(`typeof googletag.pubads().refresh`) === 'function');
   check('an ad script is refused', await p.run(load('https://c.amazon-adsystem.com/altro/x.js')) === 'refused');
+  // Fetched as the link is pressed, a page is there almost at once: the blocker must still be there first.
+  const near = `http://giornale.localhost:${site.address().port}`; await p.send('Page.navigate', { url: `${near}/` }); await until(() => p.run(`location.href==='${near}/'&&document.readyState==='complete'`)); await wait(500);
+  await p.run(`document.body.insertAdjacentHTML('afterbegin','<a id=va href="/altra" style="font-size:40px">vai</a>')`);
+  { const [x, y] = await p.run(`(()=>{const r=va.getBoundingClientRect();return [r.x+9,r.y+9]})()`), m = { x, y, button: 'left', clickCount: 1 }; await p.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...m }); await wait(400); await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...m }); }
+  await until(() => p.run(`location.pathname==='/altra'&&document.readyState==='complete'`)); await wait(300); const early = [ahead, await p.run('window.primo'), await p.run(shown('.' + AD))];
+  check('…before a page fetched as its link was pressed, too', JSON.stringify(early) === '[1,1,false]', early);
   // The whole script of a site with rules of its own: both halves together, as no check above has them.
   await b.type(`http://${own}:${site.address().port}/`); const q = await b.talk(await b.page(`http://${own}`)); await wait(1500);
   check(`a site with its own rules (${own}) gets the scriptlets and the hiding`, JSON.stringify(await q.run(`[window.primo,${shown('.' + AD)},window.open('https://ads.example/')]`)) === '[1,false,null]', await q.run(`[window.primo,${shown('.' + AD)}]`));

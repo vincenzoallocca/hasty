@@ -161,6 +161,7 @@ pub fn settings(s: &Settings, private: bool, registered: bool) -> (String, Strin
     b += "<h2>Riservatezza</h2>";
     b += &row("history", "Ricorda la cronologia", "Ti suggerisce le pagine già viste e le ricerche già fatte mentre scrivi nella barra. Se la spegni, quelle nuove non vengono annotate; quelle vecchie restano nella <a href=\"hasty://cronologia/\">Cronologia</a> finché non le cancelli.", check("history", s.history));
     b += &row("suggest", "Suggerimenti di ricerca", "Mentre scrivi nella barra, le parole vanno al motore di ricerca, che propone come completarle. Gli indirizzi completi non vengono inviati, e da una finestra privata non parte niente. Se la spegni restano le pagine e le ricerche già fatte.", check("suggest", s.suggest));
+    b += &row("clean", "Link puliti", "Toglie dagli indirizzi i codici che servono solo a seguirti, come utm_source e fbclid: quando li copi dalla barra, li scrivi o premi un link in una pagina.", check("clean", s.clean));
     b += &row("block_ads", "Blocca pubblicità e tracciatori", "Ferma annunci, tracciatori e finestre pubblicitarie, e toglie i riquadri vuoti. Le liste si aggiornano da sole una volta al giorno. Spento, non scarica e non controlla niente.", check("block_ads", s.block_ads));
     b += &row("allow", "Siti senza blocco", "Se un sito non funziona bene, scrivilo qui e ricaricalo, oppure spegni il blocco dallo scudo nella barra. Per più siti usa la virgola.",
         format!("<input id=\"allow\" data-k=\"allow\" aria-describedby=\"allow-why\" placeholder=\"esempio.it\" spellcheck=\"false\" autocomplete=\"off\" value=\"{}\">", escape(&s.allow.join(", "))));
@@ -300,6 +301,7 @@ const KEYS: &[Keys] = &[
     ("Leggere una pagina", &[
         ("Ctrl+F", "Cerca una parola nella pagina", Some(Cmd::Find)),
         ("Ctrl++", "Ingrandisci il sito, anche per le prossime visite", Some(Cmd::Zoom(1))), ("Ctrl+-", "Rimpicciolisci il sito", Some(Cmd::Zoom(-1))), ("Ctrl+0", "Torna alla grandezza normale", Some(Cmd::Zoom(0))),
+        ("Ctrl+Maiusc+.", "Accelera i video della pagina, fino a 4×", Some(Cmd::Speed(1))), ("Ctrl+Maiusc+,", "Rallentali, fino a 0,25×", Some(Cmd::Speed(-1))),
         ("F11", "Schermo intero", Some(Cmd::FullScreen)), ("Ctrl+P", "Stampa", None),
     ]),
     ("Salvare e ritrovare", &[
@@ -320,6 +322,7 @@ pub fn help() -> (String, String) {
         <h2>Che cosa viene bloccato, e come permetto un sito?</h2><p>Annunci, tracciatori, finestre pubblicitarie e quelle che un sito apre senza un tuo clic. Lo scudo nella barra dice quante richieste ha fermato: premilo per spegnere il blocco su quel sito o ovunque. I siti esclusi sono nelle <a href=\"hasty://impostazioni/\">Impostazioni</a>. Le finestre senza clic restano chiuse per tutti. Qualche annuncio può passare, soprattutto quelli messi dentro i video.</p>\
         <h2>Che cosa fa una finestra privata?</h2><p>Si apre con <kbd>Ctrl+Maiusc+N</kbd> ed è rosso scuro. Quando la chiudi spariscono cronologia, cookie e dati dei siti; restano i file scaricati e i preferiti che aggiungi. Non ti nasconde ai siti, a chi gestisce la rete o al tuo operatore.</p>\
         <h2>Dove sono le mie password?</h2><p>Nella pagina <a href=\"hasty://password/\">Password</a>: lì le cerchi, le cambi, le elimini e le <a href=\"hasty://importa/\">importi da un altro browser</a>. Sono su questo PC, chiuse con il tuo account di Windows. Se per un sito ne hai più d'una, fai clic sul campo del nome per scegliere.</p>\
+        <h2>Un sito non mi lascia copiare o usare il tasto destro</h2><p>Menu “…” e poi “Sblocca tasto destro e copia”. Vale per quella pagina, finché non la ricarichi.</p>\
         <h2>Che cosa non fa ancora questo browser?</h2><p>Non ha estensioni, né un account che porti i preferiti su altri dispositivi. All'avvio riapre solo le schede della prima finestra, non quelle delle finestre aperte dopo.</p><h2>Scorciatoie</h2>");
     for (group, keys) in KEYS {
         b += &format!("<h3>{group}</h3><dl>");
@@ -442,7 +445,7 @@ mod tests {
             rest = more;
         }
         let vk = match rest {
-            "Tab" => 0x09, "Esc" => 0x1b, "←" => 0x25, "→" => 0x27, "," => 0xbc, "+" => 0xbb, "-" => 0xbd,
+            "Tab" => 0x09, "Esc" => 0x1b, "←" => 0x25, "→" => 0x27, "," => 0xbc, "." => 0xbe, "+" => 0xbb, "-" => 0xbd,
             f if f.starts_with('F') && f.len() > 1 => 0x6f + f[1..].parse::<u32>().unwrap(),
             c => c.chars().next().unwrap() as u32,
         };

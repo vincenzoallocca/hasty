@@ -28,6 +28,8 @@ pub struct Settings {
     pub history: bool,
     /// The words typed in the bar go to the search engine, which offers how to complete them.
     pub suggest: bool,
+    /// Addresses lose what they carry only to follow who opens them: see `rules::clean`.
+    pub clean: bool,
     /// 0 follows Windows, 1 light, 2 dark: the engine's own numbers.
     pub look: i32,
     /// Sites whose pages keep their ads, subdomains included.
@@ -49,6 +51,7 @@ impl Default for Settings {
             import_seen: false,
             history: true,
             suggest: true,
+            clean: true,
             look: 0,
             allow: Vec::new(),
             welcome: true,

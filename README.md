@@ -116,6 +116,12 @@ Una finestra privata è rosso scuro in entrambi i temi, così non la confondi co
 | **Uso della memoria** | Tre modi, nelle Impostazioni. “Equilibrato” è quello di partenza; “Risparmio” scarica prima le schede ferme; “Prestazioni” le tiene pronte e, con Indietro, mostra subito le ultime due pagine com'erano, grazie a una funzione ancora sperimentale del motore. |
 | **Preferiti** | Al primo avvio arrivano con un clic da Chrome o Edge, senza modificare i loro file. Importa ed esporta il file HTML di qualsiasi browser. |
 | **Pubblicità** | Ferma annunci, tracciatori e finestre pubblicitarie, anche nelle finestre private, con le liste di EasyList e uBlock Origin aggiornate ogni giorno. Toglie anche i riquadri vuoti. Lo scudo nella barra (`Ctrl+Maiusc+B`) dice quante richieste ha fermato e lo spegne su un sito o ovunque. |
+| **Link più pronti** | La pagina comincia ad arrivare quando premi il link, non quando lasci il tasto. Vale per i siti `https`; i link come "Esci" aspettano il clic. |
+| **Link puliti** | Toglie dagli indirizzi i codici che servono solo a seguirti, come `utm_source` e `fbclid`: quando li copi dalla barra, li scrivi o premi un link. Si spegne dalle Impostazioni. |
+| **Niente doppioni** | Se scrivi un indirizzo già aperto in un'altra scheda, puoi andare a quella invece di caricarlo due volte. |
+| **Pagine sparite** | Se una pagina non c'è più, un pulsante cerca la copia salvata su Internet Archive. Finché non lo premi, non parte niente. |
+| **Pagine bloccate** | "Sblocca tasto destro e copia", nel menu, li ridà sui siti che li tolgono, finché non ricarichi. |
+| **Video** | `Ctrl+Maiusc+.` e `Ctrl+Maiusc+,` li accelerano o rallentano, da 0,25× a 4×, anche dentro gli articoli. |
 | **Permessi** | Fotocamera, microfono, posizione e notifiche: ogni sito deve chiedere. Le risposte si rivedono dalle Impostazioni. |
 | **Niente perso** | Avvisa se chiudi durante un download o una pagina con modifiche non salvate. Quello che togli da un elenco si può rimettere subito. |
 | **Ogni giorno** | Cronologia giorno per giorno, download, stampa, strumenti di sviluppo, ingrandimento ricordato per ogni sito. |

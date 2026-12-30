@@ -117,6 +117,8 @@ struct Tab {
     refused: u32,
     /// The scripts its pages are given, and the engine's names for them once it has said them.
     dressed: Vec<(Rc<Dress>, Option<String>)>,
+    /// The frames of its page, for the commands that work inside them too.
+    frames: Vec<engine::Frame>,
 }
 
 /// Where a tab is in its life. It follows from what the tab holds, so it cannot disagree with it.
@@ -165,6 +167,7 @@ impl Tab {
         }
         self.left = Default::default();
         self.step = None;
+        self.frames.clear();
         (self.asleep, self.back, self.forward, self.audio, self.used, self.progress) = (false, false, false, false, None, 0);
         self.engine.take().map(|e| e.0)
     }
@@ -294,6 +297,7 @@ pub const MENU: &[(Cmd, &str)] = &[
     (Cmd::Find, "Trova nella pagina\tCtrl+F"), (Cmd::Zoom(1), "Ingrandisci\tCtrl++"), (Cmd::Zoom(-1), "Riduci\tCtrl+-"), (Cmd::Zoom(0), "Dimensione normale\tCtrl+0"),
     (Cmd::FullScreen, "Schermo intero\tF11"), (Cmd::Print, "Stampa…\tCtrl+P"), (Cmd::Find, ""),
     (Cmd::SleepOthers, "Sospendi le altre schede"), (Cmd::Memory, "Memoria\tMaiusc+Esc"), (Cmd::Find, ""),
+    (Cmd::Speed(1), "Video più veloce\tCtrl+Maiusc+."), (Cmd::Speed(-1), "Video più lento\tCtrl+Maiusc+,"), (Cmd::Unlock, "Sblocca tasto destro e copia"), (Cmd::Find, ""),
     (Cmd::DevTools, "Strumenti di sviluppo\tF12"), (Cmd::Settings, "Impostazioni\tCtrl+,"), (Cmd::Help, "Aiuto\tF1"), (Cmd::Find, ""),
     (Cmd::Quit, "Chiudi la finestra\tCtrl+Maiusc+Q"),
 ];
@@ -583,7 +587,10 @@ impl App {
         rules::resolve(text, &self.settings.borrow().search)
     }
     fn outside(&self, text: &str) -> Option<String> {
-        rules::from_outside(text, &self.settings.borrow().search)
+        rules::from_outside(text, &self.settings.borrow().search).map(|u| self.clean(u))
+    }
+    fn clean(&self, url: String) -> String {
+        if self.settings.borrow().clean { rules::clean(&url) } else { url }
     }
     /// Changes tab `id`, if it is still there, and says whether it is the one on screen.
     fn tab<R>(&self, id: u32, f: impl FnOnce(&mut Tab) -> R) -> Option<(R, bool)> {
@@ -886,7 +893,7 @@ impl App {
                 // A step that led to no page, such as one to a download, was not taken.
                 t.step = None;
                 // The engine tries again by itself and gives up without a reason: the first one stays.
-                if !fault.is_empty() {
+                if !fault.is_empty() && (fault != rules::LOST || rules::archived(&t.page.url).is_some()) {
                     t.fault = fault;
                 }
                 t.page.at = store::now();
@@ -910,6 +917,24 @@ impl App {
         }
         self.redraw();
         true
+    }
+
+    pub fn on_frame(&self, id: u32, frame: &engine::Frame) {
+        self.tab(id, |t| {
+            t.frames.retain(|f| !engine::gone(f));
+            t.frames.push(frame.clone());
+        });
+    }
+
+    fn everywhere(&self, js: &str) {
+        let frames = self.tab(self.current(), |t| t.frames.clone()).map_or(Vec::new(), |t| t.0);
+        self.with(|v| { engine::everywhere(v, &frames, js); Ok(()) });
+    }
+
+    /// What every page is given for its links: fetched as they are pressed, and clean if so set.
+    pub fn press_script(&self) -> String {
+        let names = if self.settings.borrow().clean { serde_json::json!(rules::TRACKERS).to_string() } else { "null".into() };
+        include_str!("../assets/press.js").replace("TRACKERS", &names)
     }
 
     pub fn on_audio(&self, id: u32, on: bool) {
@@ -1480,6 +1505,8 @@ impl App {
                 self.redraw();
             }
             Cmd::Mute => self.mute(i),
+            Cmd::Speed(step) => self.everywhere(&include_str!("../assets/speed.js").replace("STEP", &step.to_string())),
+            Cmd::Unlock => self.everywhere(include_str!("../assets/unlock.js")),
             Cmd::Zoom(step) => self.set_zoom(rules::zoom(self.zoom(&self.url()), step)),
             Cmd::TabList => {
                 let names: Vec<(String, bool)> = self.tabs.borrow().iter()
@@ -2064,6 +2091,7 @@ impl App {
                 "mode" => s.mode = value.parse().unwrap_or(s.mode).clamp(0, 2),
                 "history" => s.history = on,
                 "suggest" => s.suggest = on,
+                "clean" => s.clean = on,
                 "sleep_after" => s.sleep_after = value.parse().unwrap_or(s.sleep_after),
                 "block_ads" => s.block_ads = on,
                 "tracking" => s.tracking = value.parse().unwrap_or(s.tracking).clamp(0, 3),
@@ -2104,6 +2132,7 @@ impl App {
             "allow" => format!("Salvato. Senza blocco: {}. Ricarica la pagina per vedere la differenza.", s.allow.join(", ")),
             "mode" if (s.mode == rules::FAST) != was => "Salvato. L'Indietro immediato cambia quando chiudi tutte le finestre di Hasty e lo riapri.".into(),
             "block_ads" | "tracking" => "Salvato. Vale per le pagine che apri o ricarichi da adesso.".into(),
+            "clean" => "Salvato. I link nelle pagine cambiano dalle schede che apri da adesso.".into(),
             _ => "Salvato.".into(),
         })
     }
@@ -2447,7 +2476,10 @@ impl App {
         let notice = !self.said().is_empty();
         let blank = self.controller().is_none();
         let items = if blank && self.url().is_empty() { self.start.borrow().len() } else { 0 };
-        let l = Layout::new(r.right, self.scale(), self.tabs.borrow().len(), notice, items, !blank && self.zoom(&self.url()) != 100);
+        let mut l = Layout::new(r.right, self.scale(), self.tabs.borrow().len(), notice, items, !blank && self.zoom(&self.url()) != 100);
+        if self.said() == rules::LOST {
+            l.offer();
+        }
         let (e, full) = (l.edit, self.full.get());
         let top = if full { 0 } else { l.chrome };
         let was = self.layout.replace(l).edit;
@@ -2597,7 +2629,12 @@ impl App {
             Hit::Item(i) => {
                 let url = self.start.borrow().get(i).map(|p| p.url.clone());
                 if let Some(url) = url {
-                    self.go(&url);
+                    self.visit(&url);
+                }
+            }
+            Hit::Act => {
+                if let Some(copy) = rules::archived(&self.url()) {
+                    self.go(&copy);
                 }
             }
             _ => {}
@@ -2610,7 +2647,7 @@ impl App {
             let page = self.view().is_some();
             for (i, (cmd, name)) in MENU.iter().enumerate() {
                 let on = match cmd {
-                    Cmd::Find | Cmd::Zoom(_) | Cmd::Print | Cmd::DevTools => page,
+                    Cmd::Find | Cmd::Zoom(_) | Cmd::Speed(_) | Cmd::Unlock | Cmd::Print | Cmd::DevTools => page,
                     Cmd::ReopenTab => !self.closed.borrow().is_empty(),
                     Cmd::SleepOthers => self.tabs.borrow().len() > 1,
                     _ => true,
@@ -2881,12 +2918,59 @@ impl App {
     /// Where the words in the bar lead.
     fn target(&self) -> Option<String> {
         let (typed, done) = (self.typed(), self.finished.borrow());
-        if !typed.is_empty() && typed == done.0 { Some(done.2.clone()) } else { self.resolve(&typed) }
+        if !typed.is_empty() && typed == done.0 { Some(done.2.clone()) } else { self.resolve(&typed) }.map(|u| self.clean(u))
     }
 
     fn enter(&self) {
         if let Some(url) = self.target() {
-            self.go(&url);
+            self.visit(&url);
+        }
+    }
+
+    /// Goes there, unless another tab is there already: then it asks which one is meant.
+    fn visit(&self, url: &str) {
+        let here = self.current();
+        let twin = {
+            let tabs = self.tabs.borrow();
+            let there = |t: &&Tab| rules::same_page(&t.page.url, url);
+            if tabs.iter().any(|t| t.id == here && there(&t)) { None } else { tabs.iter().find(there).map(|t| t.id) }
+        };
+        let Some(twin) = twin else { return self.go(url) };
+        let x = self.layout.borrow().field.x;
+        let mut at = self.below(x);
+        at.y += px(40, self.scale());
+        match self.popup(&[("Vai alla scheda già aperta", true), ("Apri qui lo stesso", true)], None, at) {
+            Some(0) => {
+                let Some(i) = self.tabs.borrow().iter().position(|t| t.id == twin) else { return self.go(url) };
+                let empty = self.shown().is_empty();
+                self.editing.set(false);
+                self.select(i);
+                if empty {
+                    self.close(&[here], false);
+                }
+                self.focus_page();
+            }
+            Some(_) => self.go(url),
+            None => {}
+        }
+    }
+
+    /// The whole address is about to be copied: without what follows who opens it.
+    fn clean_field(&self) {
+        let (mut from, mut to) = (0u32, 0u32);
+        unsafe { SendMessageW(self.edit, EM_GETSEL, Some(WPARAM(&mut from as *mut _ as usize)), Some(LPARAM(&mut to as *mut _ as isize))) };
+        let typed = self.typed();
+        if from != 0 || (to as usize) < typed.encode_utf16().count() || typed.contains(char::is_whitespace) {
+            return;
+        }
+        // The bar leaves out https://, which tells the site.
+        let clean = self.clean(if typed.contains("://") { typed.clone() } else { format!("https://{typed}") });
+        let clean = if typed.contains("://") { &clean } else { &clean["https://".len()..] };
+        if clean != typed {
+            unsafe {
+                let _ = SetWindowTextW(self.edit, &HSTRING::from(clean));
+                SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
         }
     }
 
@@ -3040,6 +3124,7 @@ extern "system" fn address(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: u
                 return LRESULT(1);
             }
             EM_CANUNDO if app().can_unwrite() => return LRESULT(1),
+            WM_COPY | WM_CUT => app().clean_field(),
             // Not the control characters: Backspace, Ctrl+V, Ctrl+X, and Ctrl+Backspace (127).
             WM_CHAR if w.0 >= 32 && w.0 != 127 => return app().write(|| DefSubclassProc(h, m, w, l)),
             WM_CONTEXTMENU => {

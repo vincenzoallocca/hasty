@@ -12,8 +12,11 @@ use windows::{
     },
 };
 
+/// What the line under the bar offers for a page that is no more.
+pub const ACT: &str = "Cerca una copia salvata";
+
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { None, Tab(usize), CloseTab(usize), Plus, Back, Forward, Reload, Zoom, Lock, Field, Star, Shield, Memory, Menu, CloseNotice, Item(usize), Min, Max, Close }
+pub enum Hit { None, Tab(usize), CloseTab(usize), Plus, Back, Forward, Reload, Zoom, Lock, Field, Star, Shield, Memory, Menu, Act, CloseNotice, Item(usize), Min, Max, Close }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
@@ -101,6 +104,13 @@ impl Layout {
         let w = (width - l.field.x - p(16)).clamp(p(160), p(560));
         l.items = (0..items as i32).map(|i| Rect { x: l.field.x, y: l.chrome + p(84) + i * p(34), w, h: p(34) }).collect();
         l
+    }
+
+    /// The line under the bar offers something to do, beside its cross.
+    pub fn offer(&mut self) {
+        let (p, r) = (|v| px(v, self.scale), self.notice);
+        let w = p(190).min(r.w / 2);
+        self.parts.push((Hit::Act, Rect { x: r.w - p(48) - w, y: r.y + p(4), w, h: r.h - p(8) }));
     }
 
     pub fn close_of(&self, i: usize) -> Rect {
@@ -452,7 +462,7 @@ pub fn draw(dc: HDC, height: i32, look: &Look, motion: &Motion) {
 
     for (h, r) in &l.parts {
         let (h, r) = (*h, *r);
-        if matches!(h, Hit::Lock | Hit::Field | Hit::Star | Hit::Zoom | Hit::CloseNotice) || !pen.seen(r) {
+        if matches!(h, Hit::Lock | Hit::Field | Hit::Star | Hit::Zoom | Hit::Act | Hit::CloseNotice) || !pen.seen(r) {
             continue;
         }
         let hot = look.enabled(h) && lit(h);
@@ -518,7 +528,8 @@ pub fn draw(dc: HDC, height: i32, look: &Look, motion: &Motion) {
 
     if !look.notice.is_empty() && pen.seen(l.notice) {
         pen.fill(l.notice, t.ink);
-        let r = Rect { x: p(16), w: l.notice.w - p(64), ..l.notice };
+        let act = l.rect(Hit::Act);
+        let r = Rect { x: p(16), w: act.map_or(l.notice.w - p(48), |a| a.x) - p(16), ..l.notice };
         if pen.lines(look.notice, r, f.text, t.bar, DT_CALCRECT) <= p(24) {
             pen.text(look.notice, r, f.text, t.bar, DT_LEFT);
         } else {
@@ -528,6 +539,12 @@ pub fn draw(dc: HDC, height: i32, look: &Look, motion: &Motion) {
         }
         let x = Rect { x: l.width - p(42), w: p(36), ..l.notice };
         pen.tiny("\u{e711}", x, t.bar);
+        if let Some(a) = act {
+            let hot = lit(Hit::Act);
+            pen.fill(a, t.bar);
+            pen.fill(a.inset(p(1)), if hot { t.bar } else { t.ink });
+            pen.text(ACT, a.inset(p(4)), f.text, if hot { t.ink } else { t.bar }, DT_CENTER);
+        }
     }
 
     if height > l.chrome && pen.seen(Rect { x: 0, y: l.chrome, w: l.width, h: height - l.chrome }) {
