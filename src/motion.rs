@@ -27,7 +27,7 @@ pub struct Motion {
     plus: f32,
     /// The line of a page on its way: how far, and how strong.
     pub line: (f32, f32),
-    /// How far the field's frame has turned red.
+    /// How far the field's frame has lit up.
     pub edge: f32,
     /// Whose line it is, and what it was told last.
     of: (u32, u8),
@@ -110,8 +110,7 @@ impl Motion {
             }
         }
         if moved {
-            // A pixel more: the line between two tabs belongs to the one before.
-            dirty.push(Rect { x: from.saturating_sub(1).max(0), y: 0, w: to + 2 - from.saturating_sub(1).max(0), h: l.strip });
+            dirty.push(Rect { x: from.max(0), y: 0, w: to - from.max(0), h: l.strip });
         }
 
         let of = (g.tabs.get(g.active).copied().unwrap_or(0), g.progress);
@@ -131,7 +130,7 @@ impl Motion {
         }
         self.of = of;
         if self.line != before {
-            dirty.push(Rect { x: 0, y: l.strip + p(44) - p(2), w: l.width, h: p(2) });
+            dirty.push(l.field);
         }
 
         if glide(&mut self.edge, g.editing as i32 as f32, part(0.04), 0.02) {

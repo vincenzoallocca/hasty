@@ -7,6 +7,8 @@ engine.rs  the only file that talks to WebView2
 a11y.rs    names, keyboard and UI Automation for what app.rs draws
 paint.rs   layout, hit testing, themes, GDI drawing
 motion.rs  what glides, and which places have to be drawn again
+tone.rs    the desktop's colour, and every colour that comes from it
+folders.rs opens folders in RustExplorer, or in Explorer without it
 offers.rs  what the search engine offers to complete the words in the bar
 rules.rs   pure decisions: address or search, shortcuts, when a tab rests
 store.rs   settings, bookmarks, history, session on disk; reads other browsers' bookmarks
@@ -93,6 +95,8 @@ A download goes on after its tab is unloaded: the browser process owns it.
 1. **Requests.** `engine::guard` asks to hear of every script, picture, film and data request, not of style sheets and fonts. The engine waits for the answer, so `App::verdict` only looks: no disk, no network. A refused file that a site would break without is replaced by one of `assets/stubs.js`. Frames are refused as they start, windows as they are asked for.
 2. **Before a page begins**, `App::on_dress` gives the engine a script for that host: the scriptlets its rules ask for (`assets/scriptlets.js`) and what to hide (`assets/hide.js`). It is worked out once for each address and taken away with the page. Asked for as the page starts, the script is there before the page's own. The page must not be held until the engine says so: the engine says it only once the page goes on, and neither would move.
 3. **While it grows**, `hide.js` says each new class and id once (`hasty:nomi`) and gets back the rules for every site that concern them: all of them would be tens of thousands. The answer is stopped before the page's own listeners.
+
+A page gets its script when its address is known (`App::on_dress`). A site that answers at once can come before it, one new site in eight on a local server, so the scripts are given again as each page and frame begins (`App::scripts`) and stop by themselves where they already are.
 
 A list never brings code: it chooses among the scriptlets written here and gives them words. Those that change what a site answers obey only uBlock Origin's lists. Its rules that put code of their own in a page (`trusted-rpnt`) are ignored for this reason.
 

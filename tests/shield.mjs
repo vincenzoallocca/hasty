@@ -29,7 +29,7 @@ const site = createServer((q, a) => {
 });
 await new Promise(r => site.listen(0, '127.0.0.1', r));
 // By a name of its own: EasyList spares the pages of 127.0.0.1.
-const base = `http://giornale.example:${site.address().port}`, flags = { flags: `--host-resolver-rules="MAP giornale.example 127.0.0.1, MAP ${own} 127.0.0.1"` };
+const base = `http://giornale.example:${site.address().port}`, flags = { flags: `--host-resolver-rules="MAP *.example 127.0.0.1, MAP ${own} 127.0.0.1"` };
 const load = src => `new Promise(d=>{const s=document.createElement('script');s.src='${src}';s.onload=()=>d('loaded');s.onerror=()=>d('refused');document.head.append(s)})`;
 const shown = id => `document.querySelector('${id}').getClientRects().length>0`;
 const shield = n => b.has(`Blocco della pubblicità ${n}`);
@@ -122,6 +122,8 @@ try {
   { const [x, y] = await p.run(`(()=>{const r=va.getBoundingClientRect();return [r.x+9,r.y+9]})()`), m = { x, y, button: 'left', clickCount: 1 }; await p.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...m }); await wait(400); await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...m }); }
   await until(() => p.run(`location.pathname==='/altra'&&document.readyState==='complete'`)); await wait(300); const early = [ahead, await p.run('window.primo'), await p.run(shown('.' + AD))];
   check('…before a page fetched as its link was pressed, too', JSON.stringify(early) === '[1,1,false]', early);
+  // A site that answers at once can outrun the script: one new site in eight had none.
+  { const bare = []; for (let i = 0; i < 16; i++) { const u = `http://s${i}.example:${site.address().port}`; await b.type(`${u}/dentro`); const q = await b.talk(await b.page(u)); await until(() => q.run(`document.readyState==='complete'`)); if (!await q.run('window.primo')) bare.push(i); q.close(); } check('…and on sixteen new sites in a row', !bare.length, bare); }
   // The whole script of a site with rules of its own: both halves together, as no check above has them.
   await b.type(`http://${own}:${site.address().port}/`); const q = await b.talk(await b.page(`http://${own}`)); await wait(1500);
   check(`a site with its own rules (${own}) gets the scriptlets and the hiding`, JSON.stringify(await q.run(`[window.primo,${shown('.' + AD)},window.open('https://ads.example/')]`)) === '[1,false,null]', await q.run(`[window.primo,${shown('.' + AD)}]`));

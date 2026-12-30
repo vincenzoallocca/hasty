@@ -108,7 +108,7 @@ fn words(h: Hit, look: &Look) -> (String, &'static str) {
         Hit::Memory if !look.memory.is_empty() => return (format!("Memoria usata da finestra e motore: {}", look.memory), "Maiusc+Esc"),
         Hit::Memory => ("Memoria usata da finestra e motore", "Maiusc+Esc"),
         Hit::Menu => ("Menu", "F10"),
-        Hit::Act => (crate::paint::ACT, ""),
+        Hit::Act => (look.act, ""),
         Hit::CloseNotice => ("Chiudi avviso", ""),
         _ => ("", ""),
     };

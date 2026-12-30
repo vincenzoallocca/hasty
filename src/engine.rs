@@ -180,7 +180,10 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
             app().on_leaving(id, trip, kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT);
             Ok(())
         })), &mut t)?;
-        view.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, args| {
+        view.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |v, args| {
+            for js in app().scripts(id) {
+                let _ = v.as_ref().map(|v| v.ExecuteScript(&js, None));
+            }
             app().on_arriving(id, args.is_some_and(|a| flag(|b| a.IsErrorPage(b))));
             Ok(())
         })), &mut t)?;
@@ -341,6 +344,14 @@ fn connect(id: u32, ctl: &Controller, view: &View) -> Result<()> {
         if let Ok(v) = view.cast::<ICoreWebView2_4>() {
             v.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(move |v, args| {
                 if let Some(load) = args.and_then(|a| a.DownloadOperation().ok()) {
+                    let mut t = 0i64;
+                    let _ = load.add_StateChanged(&StateChangedEventHandler::create(Box::new(|load, _| {
+                        let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                        if let Some(load) = load.filter(|l| l.State(&mut state).is_ok() && state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
+                            app().on_saved(text(|p| load.ResultFilePath(p)).into());
+                        }
+                        Ok(())
+                    })), &mut t);
                     app().on_load(load);
                 }
                 // The address led to a file: the page on screen is still the old one.
@@ -521,7 +532,8 @@ pub fn guard(view: &View, on: bool) -> Result<()> {
 }
 
 /// Gives the pages to come a script; `App::on_dressed` hears the name it goes by, or that it was refused.
-/// Asked for as a page starts, it is there before the page's own. Never hold the page for that answer:
+/// Asked for as a page starts, it is nearly always there before the page's own; a site that answers at once
+/// can come first, so it is given again as the page begins (`App::scripts`). Never hold the page for that answer:
 /// the engine gives it only once the page goes on.
 pub fn wear(id: u32, view: &View, dress: std::rc::Rc<crate::shield::Dress>) -> Result<()> {
     let (v, js) = (view.clone(), HSTRING::from(&dress.script));
@@ -733,6 +745,15 @@ fn listen(id: u32, frame: &ICoreWebView2Frame) -> Result<()> {
         frame.cast::<ICoreWebView2Frame2>()?.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |f, args| {
             if let (Some(a), Some(f)) = (args, f) {
                 heard(id, &text(|p| a.TryGetWebMessageAsString(p)), &text(|p| a.Source(p)), Place::Frame(f));
+            }
+            Ok(())
+        })), &mut t)?;
+        // Never listen here to its NavigationStarting: the engine then forgets that the frame was refused.
+        frame.cast::<ICoreWebView2Frame2>()?.add_ContentLoading(&FrameContentLoadingEventHandler::create(Box::new(move |f, _| {
+            if let Some(f) = f.and_then(|f| f.cast::<ICoreWebView2Frame2>().ok()) {
+                for js in app().scripts(id) {
+                    let _ = f.ExecuteScript(&js, None);
+                }
             }
             Ok(())
         })), &mut t)?;

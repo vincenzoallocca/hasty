@@ -139,6 +139,12 @@ pub struct Dress {
     general: bool,
 }
 
+/// The name by which the script asks a page whether it is already there: no site can guess it.
+static ONCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use std::hash::{BuildHasher, Hasher};
+    format!("h{:x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
+});
+
 pub fn dress(lists: &Lists, url: &str) -> Dress {
     let host = crate::rules::host(url).to_string();
     let r = lists.engine.url_cosmetic_resources(url);
@@ -154,7 +160,8 @@ pub fn dress(lists: &Lists, url: &str) -> Dress {
     let notes = notes.join("\n");
     let scriptlets = wanted(&notes);
     // An empty frame has no host of its own, and belongs to the page that made it.
-    let script = format!("(()=>{{let h='';try{{h=new URL(/^https?:$/.test(location.protocol)?location.href:self.origin).hostname}}catch(_){{}}if(h!=={})return;const S=[];{notes}\ntry{{{scriptlets}}}catch(_){{}}\nconst G={},C={},P=[{steps}];{HIDE}}})()",
+    let once = ONCE.as_str();
+    let script = format!("(()=>{{let h='';try{{h=new URL(/^https?:$/.test(location.protocol)?location.href:self.origin).hostname}}catch(_){{}}if(h!=={})return;{{const e=new Event('{once}',{{cancelable:true}});if(!document.dispatchEvent(e))return;document.addEventListener(e.type,e=>e.preventDefault())}}const S=[];{notes}\ntry{{{scriptlets}}}catch(_){{}}\nconst G={},C={},P=[{steps}];{HIDE}}})()",
         serde_json::json!(host), !r.generichide, hidden);
     Dress { host, script, spared: r.exceptions, general: !r.generichide }
 }

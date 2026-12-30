@@ -311,6 +311,14 @@ const parts = {
     await b.start(); await b.page(`${base}/a`); await wait(500);
     await b.type(`${base}/big`); const got = await until(() => readFileSync(join(out, 'grande.bin')).length === big.length);
     check('the file on disk is the one on the site', got && sum(readFileSync(join(out, 'grande.bin'))) === sum(big), readdirSync(out));
+    // With RustExplorer on the PC folders open there: here one that only writes down what it is asked.
+    check('without RustExplorer nothing is offered', !await b.says('Scaricato: grande', 800));
+    const place = join(b.root, 'altri/Programs/RustExplorer'), asked = join(place, 'asked.txt'), told = want => until(() => readFileSync(asked, 'utf8').trim() === want, 8000), heard = () => existsSync(asked) ? readFileSync(asked, 'utf8') : '';
+    mkdirSync(place, { recursive: true }); await b.ps(`Add-Type -OutputType WindowsApplication -OutputAssembly '${join(place, 'rust-explorer.exe')}' -TypeDefinition 'class R { static void Main(string[] a) { System.IO.File.WriteAllText(System.AppDomain.CurrentDomain.BaseDirectory + "asked.txt", string.Join("|", a)); } }'`);
+    await b.type(`${base}/big`); const twin = await until(() => readdirSync(out).find(f => f.startsWith('grande (') && f.endsWith('.bin')));
+    check('a file saved is offered in RustExplorer', twin && await b.says(`Scaricato: ${twin}`) && await b.has('Apri in RustExplorer'), twin);
+    await b.invoke('Apri in RustExplorer'); check('…which shows it picked in its folder', await told(`--select|${join(out, twin)}`), heard()); check('…and the line goes away', !await b.has('Apri in RustExplorer'));
+    await b.key('T', 1); await wait(500); await b.key('J', 1); check('with no page open Ctrl+J opens the folder there too', await until(() => heard() && !heard().includes('--select'), 8000), heard()); await b.key('W', 1); await wait(500);
     await b.type(`${base}/slow`); await until(() => drip); await wait(700);
     await b.close(); let asks = await b.box(7); await wait(700);
     check('closing during a download asks first', asks.startsWith('C\'è un download in corso'), asks); check('…and "No" keeps the window', b.app.exitCode === null);
@@ -522,7 +530,7 @@ const parts = {
     r = await until(result); check('a CSV comes in, without doubles', r?.startsWith('1 password importata su 3. 1 c\'era già. 1 sostituita.') && r.includes('File eliminato') && !existsSync(csv), r);
     await click('#skip'); await wait(900); check('the way on goes back to the welcome', !!(await b.page('hasty://benvenuto/', 3000))); p.close();
     await b.type('hasty://password/'); p = await b.talk(await b.page('hasty://password/')); await until(() => p.run(`document.querySelectorAll('li').length>=3`)); await wait(300); const rows = await p.run(`[...document.querySelectorAll('li')].map(l=>l.innerText.replace(/\\s+/g,' ').trim()).join('|')`); check('they are all in the list', rows === 'due.example luca Apri|quattro.example marta Apri|uno.example àнна Apri', rows);
-    for (const [n, want] of [[0, 'dal-csv'], [1, 'con, virgola'], [2, 'p"à, ss€1']]) { await p.run(`document.querySelectorAll('li button')[${n}].click()`); await wait(400); const got = await p.run(`document.querySelector('#pw-pass').value`); check(`…whole: ${n + 1}`, got === want, got); await click('[data-a=pw-close]'); }
+    for (const [n, want] of [[0, 'dal-csv'], [1, 'con, virgola'], [2, 'p"à, ss€1']]) { await p.run(`document.querySelectorAll('li button')[${n}].click()`); let got; await until(async () => (got = await p.run(`document.querySelector('#pw-pass').value`)) === want, 5000); check(`…whole: ${n + 1}`, got === want, got); await click('[data-a=pw-close]'); }
     p.close(); await b.stop();
     // A profile already in use is offered it once.
     writeFileSync(b.file('history.jsonl'), '{"url":"https://a.it/","title":"a","at":1}\n'); const s = b.json('impostazioni.json'); s.import_seen = false; writeFileSync(b.file('impostazioni.json'), JSON.stringify(s)); writeFileSync(b.file('sessione.json'), '{"tabs":[]}');

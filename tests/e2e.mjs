@@ -87,10 +87,12 @@ try {
   check('…and in frames, while other frames open', ad.length === 0 && plain[0] === 'https://example.com/', [ad, plain]);
   check('a script cannot open a window by itself', await p.run(`window.open('/two')===null`));
   check('a site cannot read the browser\'s pages', await p.run(`fetch('hasty://cronologia/').then(()=>'read',()=>'refused')`) === 'refused');
+  // The browser itself writes there the desktop's colour: what the site asks for is what must not be there.
+  const untouched = () => { const { restore = true, allow = [], welcome = true, block_ads = true, tracking = 2, clean = true, history = true, save_passwords = true } = JSON.parse(readFileSync(join(data, 'profili/Principale/impostazioni.json'))); return restore && !allow.length && welcome && block_ads && tracking === 2 && clean && history && save_passwords; };
   await p.run(`chrome.webview.postMessage(JSON.stringify({a:'clear-history'}));chrome.webview.postMessage(JSON.stringify({a:'set',k:'restore',v:'false'}))`); await wait(400);
-  check('a site cannot give the browser orders', visits() === 1 && readFileSync(join(data, 'profili/Principale/impostazioni.json'), 'utf8') === '{"import_seen":true}', visits());
+  check('a site cannot give the browser orders', visits() === 1 && untouched(), visits());
   await p.run(`for(const m of [{a:'import-from',v:'Chrome'},{a:'set',k:'allow',v:'127.0.0.1'},{a:'welcome-done'},{a:'undo'},{a:'downloads'}])chrome.webview.postMessage(JSON.stringify(m))`); await wait(400);
-  check('…nor bring in bookmarks or lift the blocks', !existsSync(join(data, 'profili/Principale/preferiti.json')) && readFileSync(join(data, 'profili/Principale/impostazioni.json'), 'utf8') === '{"import_seen":true}' && await until(async () => (await targets()).length === 1, 3000), [readdirSync(join(data, 'profili/Principale')), (await targets()).map(t => t.url)]);
+  check('…nor bring in bookmarks or lift the blocks', !existsSync(join(data, 'profili/Principale/preferiti.json')) && untouched() && await until(async () => (await targets()).length === 1, 3000), [readdirSync(join(data, 'profili/Principale')), (await targets()).map(t => t.url)]);
   const at = await p.run(`(()=>{const r=document.querySelector('#w').getBoundingClientRect();return [r.x+20,r.y+20]})()`);
   for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 });
   const two = await page(`${base}/two`); check('a clicked link opens a new tab', two);

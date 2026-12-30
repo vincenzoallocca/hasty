@@ -36,6 +36,8 @@ pub struct Settings {
     pub allow: Vec<String>,
     /// The first start's page may still come up.
     pub welcome: bool,
+    /// The desktop's, as last seen: the first window has its colours at once.
+    pub tone: crate::tone::Tone,
 }
 
 impl Default for Settings {
@@ -55,6 +57,7 @@ impl Default for Settings {
             look: 0,
             allow: Vec::new(),
             welcome: true,
+            tone: Default::default(),
         }
     }
 }
@@ -390,7 +393,10 @@ mod tests {
         let s = temp("old");
         fs::write(s.dir.join("settings.json"), r#"{"sleep_after": 9}"#).unwrap();
         let got: Settings = s.load("settings.json");
-        assert_eq!((got.sleep_after, got.block_ads), (9, true));
+        assert_eq!((got.sleep_after, got.block_ads, got.tone), (9, true, Default::default()));
+        let new = Settings { tone: crate::tone::Tone { hue: 212, vivid: 70 }, ..got };
+        s.save("settings.json", &new).unwrap();
+        assert_eq!(s.load::<Settings>("settings.json"), new);
         fs::remove_dir_all(s.dir).unwrap();
     }
 

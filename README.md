@@ -63,7 +63,7 @@ Get-FileHash hasty.exe
 | Le stesse 4 schede, riaperte | 211 MB (210–212) | 451 MB (440–467) |
 
 - **Dove:** un PC con Windows 11 e 8 GB, 30 dicembre 2026. Tre misure, con i due browser affiancati, profili nuovi e le stesse quattro pagine.
-- **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme, con il blocco della pubblicità acceso e le liste già scaricate. La parte della finestra viene dalle stesse tre misure.
+- **Che cosa:** la memoria privata di tutti i processi, finestra e motore insieme, con il blocco della pubblicità acceso e le liste già scaricate. La parte della finestra viene dalle stesse tre misure. La 0.1.9, confrontata con la 0.1.8 con 1, 5, 10 e 20 schede, usa la stessa memoria.
 - **Chrome** è misurato come arriva, con le estensioni che Google include. Spegnendole, in una sola misura di prima della 0.1.5, ha usato 307, 404 e 415 MB.
 - **Indietro immediato** c'è solo scegliendo “Prestazioni”: le ultime due pagine restano pronte per due minuti e intanto possono occupare circa 85 MB in più, non compresi qui sopra.
 - **Sospendere le schede** le ferma, ma da solo libera pochi megabyte: il guadagno viene da quelle scaricate o non ancora caricate.
@@ -101,7 +101,7 @@ Le schede che non guardi vengono sospese dopo 5 minuti e poi scaricate, prima se
 
 ### Chiaro, scuro e privato
 
-Una finestra privata è rosso scuro in entrambi i temi, così non la confondi con una normale.
+La finestra prende il colore dello sfondo del desktop, chiara o scura come Windows. Una finestra privata è rosso scuro in entrambi i temi, così non la confondi con una normale.
 
 | Tema chiaro | Finestra privata |
 |---|---|
@@ -124,6 +124,7 @@ Una finestra privata è rosso scuro in entrambi i temi, così non la confondi co
 | **Video** | `Ctrl+Maiusc+.` e `Ctrl+Maiusc+,` li accelerano o rallentano, da 0,25× a 4×, anche dentro gli articoli. |
 | **Permessi** | Fotocamera, microfono, posizione e notifiche: ogni sito deve chiedere. Le risposte si rivedono dalle Impostazioni. |
 | **Niente perso** | Avvisa se chiudi durante un download o una pagina con modifiche non salvate. Quello che togli da un elenco si può rimettere subito. |
+| **Cartelle** | Se sul PC c'è [RustExplorer](https://github.com/vincenzoallocca/RustExplorer), a fine download un pulsante apre lì la cartella, con il file già scelto. L'elenco dei download è del motore di Microsoft e usa sempre Esplora file. |
 | **Ogni giorno** | Cronologia giorno per giorno, download, stampa, strumenti di sviluppo, ingrandimento ricordato per ogni sito. |
 | **Predefinito** | Un pulsante nelle Impostazioni lo mette fra i browser di Windows, solo per il tuo utente. Un altro lo toglie. |
 

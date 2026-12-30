@@ -7,6 +7,7 @@ use crate::{
     browsers,
     defaults,
     engine::{self, Controller, Env, Opener, View},
+    folders,
     motion::{Goal, Motion},
     offers,
     pages,
@@ -14,6 +15,7 @@ use crate::{
     rules::{self, Cmd, Rest, Room, Trail},
     shield::{self, Dress, Verdict},
     store::{self, Page, Session, Settings, Store},
+    tone,
     vault::{self, Login, Vault},
     Args,
 };
@@ -23,7 +25,7 @@ use std::{
     hash::{DefaultHasher, Hasher},
     path::PathBuf,
     rc::Rc,
-    sync::{mpsc, Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 use windows::{
@@ -58,6 +60,8 @@ const WM_OFFERS: u32 = WM_APP + 3;
 const WM_LISTS: u32 = WM_APP + 4;
 /// The thread that reads the history has done.
 const WM_KNOWN: u32 = WM_APP + 5;
+/// The desktop has another tone.
+const WM_TONE: u32 = WM_APP + 6;
 const SAVE: usize = 1;
 const TICK: usize = 2;
 const LEAVE: usize = 3;
@@ -253,6 +257,8 @@ pub struct App {
     /// Percent for each site that is not at 100.
     zooms: RefCell<BTreeMap<String, i32>>,
     loads: RefCell<Vec<engine::Load>>,
+    /// The file the line under the bar speaks of, and offers to show in its folder.
+    saved: RefCell<Option<PathBuf>>,
     leaving: RefCell<Option<Leaving>>,
     later: RefCell<VecDeque<Later>>,
     /// Bookmarks and past pages, read when the bar is entered.
@@ -283,6 +289,8 @@ pub struct App {
     lists: RefCell<Option<shield::Lists>>,
     slot: shield::Slot,
     looked_for: Cell<Instant>,
+    /// The desktop's tone was read in this run.
+    toned: Cell<bool>,
     /// The blocker was turned on from the bar, and the page waits for the lists.
     relit: Cell<bool>,
     /// What the last addresses are given, so that it is worked out once.
@@ -409,14 +417,15 @@ pub fn run(args: Args) -> Result<()> {
             }
         }
         let zooms = RefCell::new(store.load("zoom.json"));
+        tone::set(settings.tone);
         let theme = paint::theme(args.private, settings.look);
         let a: &'static App = Box::leak(Box::new(App {
             hwnd, edit, tip, first: Cell::new(owner), store,
             settings: RefCell::new(settings), bookmarks: RefCell::new(bookmarks),
             tabs: Default::default(), closed: Default::default(), active: Cell::new(0), next: Cell::new(1), env: Default::default(),
             layout: Default::default(), fonts: RefCell::new(Fonts::new(scale)), theme: Cell::new(theme), field: Cell::new(CreateSolidBrush(theme.field)), hinted: Cell::new(false),
-            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), room: Default::default(), other: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), lists: Default::default(), slot: Default::default(), looked_for: Cell::new(Instant::now()), relit: Default::default(), dresses: Default::default(), placed: Default::default(),
-            memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), leaving: Default::default(), later: Default::default(),
+            hover: Cell::new(Hit::None), down: Cell::new(Hit::None), ring: Cell::new(Hit::None), text: Cell::new(text), dragged: Cell::new(false), grab: Default::default(), held: Default::default(), motion: Default::default(), still: Cell::new(paint::still()), clock: clock(hwnd), ticking: Cell::new(false), stepped: Cell::new(Instant::now()), editing: Cell::new(false), away: Cell::new(false), falls: Default::default(), room: Default::default(), other: Default::default(), tries: Cell::new(0), life: Cell::new(0), unsaved: Cell::new(false), full: Cell::new(false), lent: Cell::new(false), permits: Default::default(), lists: Default::default(), slot: Default::default(), looked_for: Cell::new(Instant::now()), toned: Default::default(), relit: Default::default(), dresses: Default::default(), placed: Default::default(),
+            memory: Default::default(), notice: Default::default(), start: Default::default(), bad: Default::default(), zooms, loads: Default::default(), saved: Default::default(), leaving: Default::default(), later: Default::default(),
             known: Default::default(), read: Default::default(), words: Default::default(), drop: Default::default(), asker: Default::default(), answer: Default::default(), offers: Default::default(), looked: Default::default(), finished: Default::default(), writing: Default::default(), origin: Default::default(), removed: Default::default(), sent: Default::default(), named: Default::default(), args,
         }));
         APP.with(|slot| { let _ = slot.set(a); });
@@ -498,6 +507,10 @@ pub fn run(args: Args) -> Result<()> {
         }
         SetTimer(Some(hwnd), TICK, 10_000, None);
         a.mark("usable");
+        // Nothing kept from the last time: the colours are not left to wait for the first tick.
+        if tone::now() == tone::Tone::default() {
+            a.look_at_desktop(Duration::ZERO);
+        }
 
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -628,7 +641,26 @@ impl App {
 
     pub fn notice(&self, text: &str) {
         *self.notice.borrow_mut() = text.into();
+        self.saved.take();
         self.arrange();
+    }
+
+    /// The engine's own list opens folders in Explorer, and cannot be told otherwise: who has
+    /// RustExplorer finds it here.
+    pub fn on_saved(&self, file: PathBuf) {
+        // Something more serious said there stays.
+        if self.saved.borrow().is_none() && !self.notice.borrow().is_empty() {
+            return;
+        }
+        let Some(name) = file.file_name().filter(|_| folders::rust_explorer().is_some()) else { return };
+        *self.notice.borrow_mut() = format!("Scaricato: {}", name.to_string_lossy());
+        *self.saved.borrow_mut() = Some(file);
+        self.arrange();
+    }
+
+    /// What that line offers to do, if anything.
+    fn act(&self) -> &'static str {
+        if self.saved.borrow().is_some() { "Apri in RustExplorer" } else if self.said() == rules::LOST { paint::ACT } else { "" }
     }
 
     /// What the line under the bar says: about the browser first, then about this page.
@@ -1495,7 +1527,7 @@ impl App {
             Cmd::Downloads => match self.view() {
                 Some(v) => engine::downloads(&v),
                 // The list belongs to a page: without one, the folder the files are in.
-                None => unsafe { ShellExecuteW(Some(self.hwnd), None, w!("shell:Downloads"), None, None, SW_SHOWNORMAL); },
+                None => folders::downloads(),
             },
             Cmd::FullScreen => self.full_screen(!self.full.get()),
             Cmd::DevTools => self.with(|v| unsafe { v.OpenDevToolsWindow() }),
@@ -1883,6 +1915,11 @@ impl App {
                 self.on_dressed(id, view, &d, None);
             }
         }
+    }
+
+    /// The scripts of the page and of its frames. Each does nothing on a site not its own, or where it already is.
+    pub fn scripts(&self, id: u32) -> Vec<HSTRING> {
+        self.tab(id, |t| t.dressed.iter().map(|(d, _)| HSTRING::from(&d.script)).collect()).map_or(Vec::new(), |r| r.0)
     }
 
     pub fn on_dressed(&self, id: u32, view: &View, dress: &Rc<Dress>, name: Option<String>) {
@@ -2459,6 +2496,38 @@ impl App {
         self.redraw();
     }
 
+    /// Reads the desktop's tone in a thread, after `wait`. A private window has its own colours whatever it is.
+    fn look_at_desktop(&self, wait: Duration) {
+        static WAITING: AtomicBool = AtomicBool::new(false);
+        self.toned.set(true);
+        // Windows says more than once that the wallpaper changed.
+        if self.args.private || WAITING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let to = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            WAITING.store(false, Ordering::Relaxed);
+            if tone::desktop().is_some_and(tone::set) {
+                let _ = unsafe { PostMessageW(Some(HWND(to as _)), WM_TONE, WPARAM(0), LPARAM(0)) };
+            }
+        });
+    }
+
+    fn take_tone(&self) {
+        self.dress();
+        let own: Vec<_> = self.tabs.borrow().iter().filter(|t| t.page.url.starts_with("hasty://")).filter_map(|t| t.engine.clone()).collect();
+        for (c, v) in own {
+            engine::ground(&c, self.theme.get().bar);
+            engine::everywhere(&v, &[], &pages::recolour());
+        }
+        // Another window may have changed something else. Not saved, it is only read again at the next start.
+        if let Ok(mut s) = self.store.read::<Settings>("impostazioni.json") {
+            s.tone = tone::now();
+            let _ = self.store.save("impostazioni.json", &s);
+        }
+    }
+
     fn resize_text(&self) {
         let fonts = Fonts::new(self.scale());
         unsafe { SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(fonts.text.0 as usize)), None) };
@@ -2477,7 +2546,7 @@ impl App {
         let blank = self.controller().is_none();
         let items = if blank && self.url().is_empty() { self.start.borrow().len() } else { 0 };
         let mut l = Layout::new(r.right, self.scale(), self.tabs.borrow().len(), notice, items, !blank && self.zoom(&self.url()) != 100);
-        if self.said() == rules::LOST {
+        if !self.act().is_empty() {
             l.offer();
         }
         let (e, full) = (l.edit, self.full.get());
@@ -2548,6 +2617,7 @@ impl App {
         let start: Option<Vec<(String, String)>> = (t.engine.is_none() && t.page.url.is_empty() && !t.opening)
             .then(|| self.start.borrow().iter().map(|p| (paint::title(&p.title, &p.url).into(), rules::host(&p.url).into())).collect());
         f(&Look {
+            act: self.act(),
             layout: &layout, theme: self.theme.get(), fonts: &self.fonts.borrow(),
             tabs: tabs.iter().map(|t| TabLook { id: t.id, title: paint::title(&t.page.title, &t.page.url), icon: t.icon.as_ref(), resting: t.resting(), audio: t.audio, muted: t.muted }).collect(),
             active: self.active.get(), hover: self.hover.get(), down: self.down.get(), ring: self.ring.get(),
@@ -2633,7 +2703,14 @@ impl App {
                 }
             }
             Hit::Act => {
-                if let Some(copy) = rules::archived(&self.url()) {
+                if let Some(file) = self.saved.take() {
+                    let shown = folders::show(&file);
+                    self.notice(if shown { "" } else { "RustExplorer non si apre. La cartella è nell'elenco dei download: Ctrl+J." });
+                    // The button is gone: the keyboard does not stay on it.
+                    if self.ring.get() != Hit::None {
+                        self.leave();
+                    }
+                } else if let Some(copy) = rules::archived(&self.url()).filter(|_| self.said() == rules::LOST) {
                     self.go(&copy);
                 }
             }
@@ -2683,6 +2760,9 @@ impl App {
         self.sent.borrow_mut().take_if(|s| s.2.elapsed().as_secs() >= 60);
         self.rest_tabs(false);
         self.weigh();
+        if !self.toned.get() {
+            self.look_at_desktop(Duration::ZERO);
+        }
         // Every hour: they are downloaded again only after a day.
         if self.looked_for.get().elapsed().as_secs() >= 3600 {
             self.look_for_lists();
@@ -3363,6 +3443,7 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             WM_OFFERS => a.take_offers(),
             WM_LISTS => a.take_lists(),
             WM_KNOWN => a.take_known(),
+            WM_TONE => a.take_tone(),
             WM_FRAME => a.frame(),
             WM_LATER => {
                 let next = a.later.borrow_mut().pop_front();
@@ -3402,6 +3483,10 @@ extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_SETTINGCHANGE => {
                 a.dress();
+                if w.0 == SPI_SETDESKWALLPAPER.0 as usize {
+                    // The old one fades into the new.
+                    a.look_at_desktop(Duration::from_millis(1500));
+                }
             }
             WM_DPICHANGED => {
                 let r = *(l.0 as *const RECT);

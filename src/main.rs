@@ -4,6 +4,7 @@ mod app;
 mod browsers;
 mod defaults;
 mod engine;
+mod folders;
 mod motion;
 mod offers;
 mod pages;
@@ -11,6 +12,7 @@ mod paint;
 mod rules;
 mod shield;
 mod store;
+mod tone;
 mod vault;
 
 use windows::{

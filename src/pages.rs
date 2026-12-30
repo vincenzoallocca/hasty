@@ -26,42 +26,71 @@ pub struct Usage {
 }
 
 const CSS: &str = "
-:root{color-scheme:light dark;--bg:#f2f0eb;--ink:#0a0a0a;--soft:#57534c;--line:#c9c4b8;--field:#fff;--red:#b81c08;--on:#fff}
-@media(prefers-color-scheme:dark){:root{--bg:#1c1b1a;--ink:#f2f0eb;--soft:#a8a399;--line:#35332f;--field:#0a0a0a;--red:#ff5a3d;--on:#0a0a0a}}
-:root.private{color-scheme:dark;--bg:#4a0d06;--ink:#f2f0eb;--soft:#d9b3ac;--line:#7a2a20;--field:#2a0703;--red:#ff8a73;--on:#2a0703}
-@media(prefers-contrast:more){:root{--soft:var(--ink);--line:var(--ink)}}
-*{box-sizing:border-box}[hidden]{display:none!important}::selection{background:var(--red);color:var(--on)}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 'Segoe UI Variable Text','Segoe UI',sans-serif;display:grid;grid-template-columns:200px minmax(0,720px);gap:48px;padding:40px 32px 96px;scrollbar-color:var(--line) transparent}
-nav{position:sticky;top:40px;align-self:start;display:grid;gap:2px}
-nav a{padding:7px 12px;color:var(--soft);text-decoration:none}nav a:hover{color:var(--ink)}
-nav a[aria-current]{background:var(--ink);color:var(--bg)}
-h1{font-size:26px;line-height:1.15;font-weight:600;letter-spacing:-.02em;margin:0 0 24px}
-h2{font-size:16px;font-weight:600;margin:36px 0 8px;text-wrap:balance}h3{font-size:14px;font-weight:600;margin:20px 0 4px}p{margin:0 0 12px;max-width:65ch}.soft{color:var(--soft)}
-a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--soft)}a:hover{text-decoration-color:currentColor}
-:focus-visible{outline:2px solid var(--red);outline-offset:2px}li :focus-visible{outline-offset:-2px}
-.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 24px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}
-.row p{margin:0;grid-column:1/-1}label b{font-weight:600;display:block}
-button,select,input:not([type=checkbox]){font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:0;padding:6px 12px;min-height:34px}
-button:hover,select:hover{border-color:var(--ink)}button:active{background:var(--line)}input[type=search]{width:100%}::placeholder{color:var(--soft);opacity:1}
-.main{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}.main:active{background:var(--soft)}
-input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--red)}
-ul{list-style:none;margin:0;padding:0}li{display:flex;gap:16px;align-items:center;padding:6px 0;border-top:1px solid var(--line);content-visibility:auto;contain-intrinsic-height:auto 41px}
+@media(prefers-contrast:more){:root{--soft:var(--ink);--line:var(--ink);--rim:var(--ink)}}
+:root.private{color-scheme:dark;--board:#2a0703;--panel:#430c06;--pill:#4f1109;--hover:#641609;--press:#7a2a20;--line:#5e2019;--rim:#7d3f37;--ink:#f7f0ee;--soft:#dcb6af;--accent:#ff9a85;--on:#2a0703;--warn:#ffc857}
+@media(forced-colors:active){:root:root{--board:Canvas;--panel:Canvas;--pill:Canvas;--hover:Canvas;--press:GrayText;--line:CanvasText;--rim:CanvasText;--ink:CanvasText;--soft:CanvasText;--accent:Highlight;--on:HighlightText;--warn:CanvasText}}
+*{box-sizing:border-box}[hidden],ul:empty{display:none!important}::selection{background:var(--accent);color:var(--on)}
+html{scrollbar-color:var(--soft) var(--board)}
+body{margin:0;background:var(--board);color:var(--ink);font:14px/1.5 'Segoe UI Variable Text','Segoe UI',sans-serif;display:grid;grid-template-columns:184px minmax(0,720px);justify-content:center;gap:20px;padding:28px 24px 96px;}
+nav,main>section,dialog,#done{border:1px solid #0000;border-radius:18px;background:linear-gradient(var(--panel),var(--panel)) padding-box,linear-gradient(var(--rim),var(--line) 64px) border-box}
+nav{position:sticky;top:28px;align-self:start;display:grid;gap:2px;padding:5px}
+nav a{position:relative;padding:8px 14px;border-radius:12px;color:var(--soft);text-decoration:none}nav a:hover{background:var(--pill);color:var(--ink)}
+nav a[aria-current]{background:color-mix(in srgb,var(--accent) 17%,var(--panel));color:var(--ink);font-weight:600}
+nav a[aria-current]::after{content:'';position:absolute;left:4px;top:calc(50% - 8px);width:3px;height:16px;border-radius:2px;background:var(--accent)}
+h1,h2,.total b{font-family:'Segoe UI Variable Display','Segoe UI',sans-serif;font-weight:600}
+h1{font-size:28px;line-height:36px;letter-spacing:-.02em;margin:0 0 14px;padding:0 21px}
+main>section{padding:18px 20px;margin:0 0 8px}main>section>:last-child:not(dialog){margin-bottom:0}
+h1+section:not(:has(>:not(p))){border:0;background:none;padding:0 21px;margin:0 0 20px}h1+section:empty{margin:0}
+h2{font-size:16px;line-height:22px;margin:0 0 6px;text-wrap:balance}h3{font-size:12px;font-weight:600;color:var(--soft);margin:20px 0 4px}p{margin:0 0 10px;max-width:68ch}.soft{color:var(--soft);font-size:13px}
+a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--accent)}a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}li :focus-visible{outline-offset:-2px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 28px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}
+.row:first-child,h2+.row{border:0;padding-top:0}h2+.row{padding-top:6px}p+.row{margin-top:16px}.row:last-child{padding-bottom:0}.row p{margin:0}.row:has(>p)>:nth-child(2){grid-area:1/2/3}
+label{display:block}.row b{font-weight:400}.row select,.row>input:not([type=checkbox]){width:200px}
+button,select,input:not([type=checkbox]),.button{font:inherit;color:inherit;background:var(--pill);border:1px solid var(--line);border-radius:10px;padding:6px 14px;min-height:36px}select{appearance:none;padding-right:32px;background:linear-gradient(45deg,#0000 42%,var(--soft) 46% 56%,#0000 60%) right 17px top 55%/6px 6px no-repeat,linear-gradient(-45deg,#0000 42%,var(--soft) 46% 56%,#0000 60%) right 12px top 55%/6px 6px no-repeat,var(--pill)}
+button:hover,select:hover,.button:hover{background-color:var(--hover)}button:active,.button:active{background:var(--press)}::placeholder{color:var(--soft);opacity:1}
+.button{display:inline-block;text-decoration:none}.main{background:var(--accent);color:var(--on);border-color:#0000;font-weight:600}.main:hover,.main:active{background:color-mix(in srgb,var(--accent) 86%,var(--ink))}
+button:disabled{color:var(--soft);background:none;border-color:#0000}[data-was]{color:var(--warn);border-color:currentColor}
+input[type=search]{width:100%;min-height:40px;border-radius:20px;padding:6px 16px 6px 42px;background:radial-gradient(circle,#0000 4px,var(--soft) 4.6px 5.4px,#0000 6px) 15px calc(50% - 1px)/14px 14px no-repeat,linear-gradient(45deg,#0000 43%,var(--soft) 46% 54%,#0000 57%) 25px calc(50% + 5.5px)/6px 6px no-repeat,var(--pill)}
+input[type=checkbox]{appearance:none;width:42px;height:24px;margin:0;border:1px solid var(--soft);border-radius:12px;background:var(--pill)}
+input[type=checkbox]::before{content:'';display:block;width:14px;height:14px;margin:4px;border-radius:7px;background:var(--soft)}
+input[type=checkbox]:hover{background:var(--hover)}input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}input[type=checkbox]:checked::before{background:var(--on);transform:translateX(18px)}
+ul{list-style:none;margin:0;padding:0}li{display:flex;gap:14px;align-items:center;padding:5px 0;border-top:1px solid var(--line);content-visibility:auto;contain-intrinsic-height:auto 41px}li:first-child,.day+li{border:0}
 li a,li b{flex:1;min-width:0;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}li a:hover{text-decoration:underline}
-li span{max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}li button{min-height:28px;padding:2px 10px}
-.day{border:0;padding:20px 0 4px}.day h2{margin:0}.day h2::first-letter{text-transform:uppercase}
-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:8px 0 8px 12px;border-top:1px solid var(--line);text-align:right;font-weight:400}
-td:first-child,th:first-child{text-align:left;padding-left:0}th{color:var(--soft);font-size:12px;border:0}tfoot td{font-weight:600}
-dl{display:grid;grid-template-columns:minmax(150px,auto) minmax(0,1fr);margin:0}dt,dd{margin:0;padding:6px 0;border-top:1px solid var(--line)}dt{padding-right:16px}
-kbd{font:inherit;background:var(--field);border:1px solid var(--line);padding:1px 7px;white-space:nowrap}
-label{display:block}.boxed{border:1px solid var(--line);padding:16px;margin:16px 0}
-dialog{width:min(440px,calc(100vw - 40px));background:var(--bg);color:var(--ink);border:1px solid var(--ink);padding:24px}dialog::backdrop{background:#0008}dialog h2{margin:0 0 16px}dialog label{margin:0 0 12px;font-weight:600}dialog input{display:block;width:100%;margin-top:4px}
-.button{display:inline-block;border:1px solid var(--line);background:var(--field);padding:6px 12px;min-height:34px;text-decoration:none}.button:hover{border-color:var(--ink)}.button.main{background:var(--ink);border-color:var(--ink)}button:disabled{color:var(--soft);background:none;border-color:transparent}
-.acts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;align-items:center}.found{min-height:21px;margin:8px 0}
-#done{position:fixed;left:280px;bottom:24px;max-width:min(560px,calc(100vw - 40px));background:var(--ink);color:var(--bg);display:flex;gap:16px;align-items:center}
-#done:not(:empty){padding:8px 16px;border:1px solid var(--bg)}#done button{background:none;border-color:currentColor;color:inherit;min-height:28px;padding:2px 10px}#done :focus-visible{outline-color:currentColor}
-@media(max-width:720px){body{grid-template-columns:minmax(0,1fr);gap:24px;padding:20px 20px 96px}nav{position:static;display:flex;flex-wrap:wrap}nav a{padding:6px 10px}#done{left:20px}}
-@media(prefers-reduced-motion:no-preference){a,button,.button,select,input{transition:color .12s,background-color .12s,border-color .12s}dialog[open],#done:not(:empty){animation:rise .16s ease-out}dialog::backdrop{animation:show .16s}@keyframes rise{from{opacity:0;transform:translateY(8px)}}@keyframes show{from{opacity:0}}}
-@media(forced-colors:active){nav a[aria-current],.main{forced-color-adjust:none;background:Highlight;color:HighlightText;border-color:Highlight}}";
+li span{max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
+li button{min-height:30px;padding:3px 12px;background:none;border-color:#0000;color:var(--soft)}li:hover button,li button:focus-visible{background:var(--pill);color:var(--ink)}li button:hover{background:var(--hover)}
+.day{border:0;padding:18px 0 2px}.day h2{margin:0;font-size:13px;color:var(--soft)}.day h2::first-letter{text-transform:uppercase}
+.total{color:var(--soft);margin:0 0 14px}.total b{display:block;font-size:44px;line-height:52px;letter-spacing:-.03em;color:var(--ink)}.total i{font-size:0}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:9px 0 9px 20px;border-top:1px solid var(--line);text-align:right;font-weight:400;white-space:nowrap}
+td:first-child,th:first-child{text-align:left;padding-left:0;width:100%;white-space:normal}th{color:var(--soft);font-size:12px;border:0;padding-top:0}tfoot td{font-weight:600}
+td[style]::after{content:'';display:block;height:4px;margin-top:6px;border-radius:2px;background:linear-gradient(var(--accent),var(--accent)) 0/var(--p) no-repeat var(--hover)}
+dl{display:grid;grid-template-columns:minmax(150px,auto) minmax(0,1fr);margin:0}dt,dd{margin:0;padding:7px 0;border-top:1px solid var(--line)}dt{padding-right:20px}
+kbd{font:12px/18px 'Segoe UI Variable Text','Segoe UI',sans-serif;display:inline-block;background:var(--pill);border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:0 7px;overflow-wrap:anywhere}
+.boxed{background:var(--board);border-radius:12px;padding:16px;margin:14px 0}.boxed>:last-child{margin-bottom:0}
+dialog{width:min(460px,calc(100vw - 32px));color:var(--ink);padding:22px}dialog::backdrop{background:#0009}dialog h2{font-size:18px;margin:0 0 14px}dialog label{margin:0 0 12px;color:var(--soft);font-size:13px}dialog input[id]{display:block;width:100%;margin-top:4px;font-size:14px;color:var(--ink)}dialog .acts{margin:16px 0 0}
+#pw-wrong{color:var(--warn)}#pw-wrong:empty{display:none}#pw-out{margin-left:auto}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0;align-items:center}.found{float:right;margin:14px 0 0 16px;line-height:36px}.found:empty{margin:0}.found+p{margin-top:12px}p+input[type=search]{margin-top:6px}
+#done{position:fixed;inset:auto 16px 16px;width:fit-content;max-width:min(560px,calc(100vw - 32px));margin:auto;display:flex;gap:14px;align-items:center;font-weight:600;--line:var(--soft);--rim:var(--soft)}#done:empty{border:0}
+#done:not(:empty){padding:8px 18px;min-height:46px;outline:4px solid var(--board)}#done button{min-height:30px;padding:3px 12px;margin-right:-10px;background:var(--accent);color:var(--on);border-color:#0000}
+@media(max-width:720px){body{grid-template-columns:minmax(0,1fr);gap:16px;padding:12px 12px 96px}nav{position:static;grid-template-columns:repeat(auto-fit,minmax(104px,1fr))}nav a{text-align:center;padding:7px 4px 9px}nav a[aria-current]::after{left:calc(50% - 8px);top:auto;bottom:3px;width:16px;height:3px}h1{padding:0 17px}main>section{padding:16px}h1+section:not(:has(>:not(p))){padding:0 17px}}
+@media(max-width:560px){.row:has(>p)>:nth-child(2):not([type=checkbox]){grid-area:auto/1/auto/3;width:100%;margin:8px 0 4px}.row:has(>div,>b){grid-template-columns:1fr;gap:8px}dl{grid-template-columns:1fr}dt{padding-bottom:0}dd{border:0;padding-top:3px}}
+@media(prefers-reduced-motion:no-preference){a,button,.button,select,input,input::before{transition:color .12s,background-color .12s,border-color .12s,transform .16s}dialog[open],#done:not(:empty){animation:rise .16s ease-out}dialog::backdrop{animation:show .16s}@keyframes rise{from{opacity:0;transform:translateY(8px)}}@keyframes show{from{opacity:0}}}
+@media(forced-colors:active){nav a[aria-current],.main{forced-color-adjust:none;background:Highlight;color:HighlightText}button:disabled{color:GrayText}select{appearance:auto}input[type=search]{padding-left:16px}td[style]::after{forced-color-adjust:none}input[type=checkbox]{appearance:auto;width:20px;height:20px}input[type=checkbox]::before{content:none}}";
+
+/// The desktop's own colours, for a light and a dark Windows.
+fn colours() -> String {
+    let set = |dark: bool| {
+        let c = crate::tone::now().colours(dark);
+        [("board", c.board), ("panel", c.panel), ("pill", c.pill), ("hover", c.hover), ("press", c.press), ("line", c.line), ("rim", c.rim), ("ink", c.ink), ("soft", c.soft), ("accent", c.accent), ("on", c.on_accent), ("warn", c.warn)]
+            .iter().map(|(k, v)| format!("--{k}:#{v:06x};")).collect::<String>()
+    };
+    format!(":root{{color-scheme:light dark;{}}}@media(prefers-color-scheme:dark){{:root{{{}}}}}", set(false), set(true))
+}
+
+/// Gives an open page the colours of now, without loading it again: something may be half written in it.
+pub fn recolour() -> String {
+    format!("document.getElementById('tone').textContent='{}'", colours())
+}
 
 const JS: &str = "
 const say=(a,v,k)=>chrome.webview.postMessage(JSON.stringify({a,v:String(v??''),k:k??''}));
@@ -116,8 +145,10 @@ fn wrap(current: &str, title: &str, body: &str) -> (String, String) {
         .iter()
         .map(|(k, t)| format!("<a href=\"hasty://{k}/\"{}>{t}</a>", if *k == current { " aria-current=\"page\"" } else { "" }))
         .collect();
+    // A bare h2 opens a card; what a site or a page is called comes escaped and cannot.
+    let (colours, body) = (colours(), body.replace("<h2>", "</section><section><h2>"));
     (
-        format!("<!DOCTYPE html><html lang=\"it\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><style>{CSS}</style><nav aria-label=\"Pagine del browser\">{nav}</nav><main><h1>{title}</h1>{body}</main><div id=\"done\" role=\"status\"></div><script nonce=\"{nonce}\">{JS}</script></html>"),
+        format!("<!DOCTYPE html><html lang=\"it\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><style id=\"tone\">{colours}</style><style>{CSS}</style><nav aria-label=\"Pagine del browser\">{nav}</nav><main><h1>{title}</h1><section>{body}</section></main><div id=\"done\" role=\"status\"></div><script nonce=\"{nonce}\">{JS}</script></html>"),
         format!("default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
     )
 }
@@ -231,7 +262,7 @@ pub fn import(found: &[(&str, bool)], old: usize, private: bool) -> (String, Str
     }
     for (name, here) in list {
         let why = if name == OLD { plural(old, "password salvata", "password salvate") } else if here { "Trovato su questo PC".into() } else { "Non c'è su questo PC".into() };
-        b += &format!("<div class=\"row\"><div><b>{name}</b><p class=\"soft\">{why}</p></div><button{} data-a=\"pw-import\" data-v=\"{name}\">Importa da {name}</button></div>", if here { " class=\"main\"" } else { " disabled" });
+        b += &format!("<div class=\"row\"><div><b>{name}</b><p class=\"soft\">{why}</p></div><button{} data-a=\"pw-import\" data-v=\"{name}\">Importa da {name}</button></div>", if here { "" } else { " disabled" });
     }
     b += "<div class=\"row\"><div><b>File CSV</b><p class=\"soft\">Quello che ogni browser sa esportare</p></div><button data-a=\"pw-import\" data-v=\"\">Importa da CSV</button></div>";
     for (name, page, press) in GUIDE {
@@ -275,7 +306,7 @@ pub fn welcome(s: &Settings, found: &[Offer]) -> (String, String) {
     } else {
         format!("<div class=\"acts\">{buttons}</div><p class=\"soft\">Vengono solo copiati: in {names} non cambia niente.</p>")
     };
-    b += "<h2>Le tue password</h2><p>Hasty le copia dal browser che usavi, e poi le scrive da solo nei siti.</p><div class=\"acts\"><a class=\"button main\" href=\"hasty://importa/\">Importa password</a></div><p class=\"soft\">Puoi saltare questo passo e farlo dopo, dalle Impostazioni.</p>";
+    b += "<h2>Le tue password</h2><p>Hasty le copia dal browser che usavi, e poi le scrive da solo nei siti.</p><div class=\"acts\"><a class=\"button main\" href=\"hasty://importa/\">Importa password</a></div><p class=\"soft\">Puoi saltare questo passo e farlo dopo, dalle Impostazioni.</p></section><section>";
     b += &engines(s);
     b += "<div class=\"acts\"><button data-a=\"welcome-done\">Inizia a navigare</button><a href=\"hasty://aiuto/\">Aiuto e scorciatoie</a></div>";
     b += "<h2>Che cosa cambia rispetto a prima</h2><p><b>Il numero nella barra</b> è la memoria che il browser sta usando. Un clic mostra da dove viene.</p><p><b>Le schede che non guardi</b> si fermano da sole e si ricaricano quando ci torni.</p><p><b>La pubblicità</b> e i tracciatori sono bloccati. Se un sito non va, lo escludi con un clic sullo scudo nella barra.</p>";
@@ -317,7 +348,7 @@ const KEYS: &[Keys] = &[
 ];
 
 pub fn help() -> (String, String) {
-    let mut b = String::from("<h2>Dove sono i file che scarico?</h2><p>Nella cartella Download di Windows. L'elenco si apre con <kbd>Ctrl+J</kbd>: da lì apri il file o la sua cartella.</p><div class=\"acts\"><button data-a=\"downloads\">Apri l'elenco</button></div>\
+    let mut b = String::from("<h2>Dove sono i file che scarico?</h2><p>Nella cartella Download di Windows. L'elenco si apre con <kbd>Ctrl+J</kbd>: da lì apri il file o la sua cartella. Se su questo PC c'è RustExplorer, a fine download un pulsante sotto la barra apre la cartella lì.</p><div class=\"acts\"><button data-a=\"downloads\">Apri l'elenco</button></div>\
         <h2>Come risparmio memoria?</h2><p>Di solito non serve fare niente: le schede che non guardi si fermano dopo qualche minuto e più tardi liberano la memoria, prima se il PC è quasi pieno. Il tempo lo scegli nelle <a href=\"hasty://impostazioni/\">Impostazioni</a>.</p><p>Per fermarle subito, menu “…” e poi “Sospendi le altre schede”. Il numero nella barra dice quanta memoria usa il browser: un clic apre la pagina <a href=\"hasty://memoria/\">Memoria</a>, che la spiega. Chiudere le schede che non servono resta il modo più sicuro.</p>\
         <h2>Che cosa viene bloccato, e come permetto un sito?</h2><p>Annunci, tracciatori, finestre pubblicitarie e quelle che un sito apre senza un tuo clic. Lo scudo nella barra dice quante richieste ha fermato: premilo per spegnere il blocco su quel sito o ovunque. I siti esclusi sono nelle <a href=\"hasty://impostazioni/\">Impostazioni</a>. Le finestre senza clic restano chiuse per tutti. Qualche annuncio può passare, soprattutto quelli messi dentro i video.</p>\
         <h2>Che cosa fa una finestra privata?</h2><p>Si apre con <kbd>Ctrl+Maiusc+N</kbd> ed è rosso scuro. Quando la chiudi spariscono cronologia, cookie e dati dei siti; restano i file scaricati e i preferiti che aggiungi. Non ti nasconde ai siti, a chi gestisce la rete o al tuo operatore.</p>\
@@ -398,9 +429,10 @@ fn size(bytes: u64) -> String {
 pub fn memory(u: &Usage) -> (String, String) {
     let engine: u64 = u.engine.iter().map(|e| e.2).sum();
     let count: usize = u.engine.iter().map(|e| e.1).sum();
-    let mut b = format!("<p>Il browser usa <b>{}</b>. Nel computer restano liberi {} su {}.</p><table><thead><tr><th scope=\"col\">Parte</th><th scope=\"col\">Processi</th><th scope=\"col\">Memoria privata</th></tr></thead><tbody><tr><td>Finestra, schede e archivio</td><td>1</td><td>{}</td></tr>", size(u.shell + engine), size(u.free), size(u.total), size(u.shell));
+    let part = |name: &str, bytes: u64| format!("<td style=\"--p:{}%\">{name}</td>", bytes * 100 / (u.shell + engine).max(1));
+    let mut b = format!("<p class=\"total\">Il browser usa <b>{}</b><i>. </i>Nel computer restano liberi {} su {}.</p><table><thead><tr><th scope=\"col\">Parte</th><th scope=\"col\">Processi</th><th scope=\"col\">Memoria privata</th></tr></thead><tbody><tr>{}<td>1</td><td>{}</td></tr>", size(u.shell + engine), size(u.free), size(u.total), part("Finestra, schede e archivio", u.shell), size(u.shell));
     for (name, n, bytes) in &u.engine {
-        b += &format!("<tr><td>Motore web: {name}</td><td>{n}</td><td>{}</td></tr>", size(*bytes));
+        b += &format!("<tr>{}<td>{n}</td><td>{}</td></tr>", part(&format!("Motore web: {name}"), *bytes), size(*bytes));
     }
     b += &format!("</tbody><tfoot><tr><td>Totale</td><td>{}</td><td>{}</td></tr></tfoot></table>", count + 1, size(u.shell + engine));
     b += "<p class=\"soft\" style=\"margin-top:12px\">La memoria privata è quella che usa solo il browser, anche quando Windows ne sposta una parte sul disco. I processi del motore servono tutte le finestre di Hasty.</p><div class=\"acts\"><button data-a=\"refresh\">Aggiorna i numeri</button></div>\
