@@ -157,6 +157,8 @@ Schede e pulsanti hanno un nome per i lettori di schermo. La finestra segue i te
 - **Suggerimenti:** le parole scritte nella barra vanno al motore di ricerca scelto, senza cookie. Un indirizzo completo non viene inviato, e la funzione si spegne dalle Impostazioni.
 - **Finestre private:** niente cronologia, cookie o dati su disco, e nessun suggerimento chiesto al motore di ricerca. I file scaricati restano.
 - **Blocco della pubblicità:** una volta al giorno Hasty scarica le liste dai siti di EasyList, Adblock Plus e uBlock Origin, senza dire quali pagine apri.
+- **Link:** quando premi un link `https`, la richiesta al sito parte subito, anche se poi lasci il tasto altrove.
+- **Pagine sparite:** l'indirizzo va a Internet Archive solo se premi il pulsante.
 - **Password:** restano sul PC, chiuse con il tuo account di Windows. Il file non si apre su un altro PC o con un altro account.
 
 ## Limiti
@@ -206,6 +208,7 @@ I controlli provano il browser vero, con profili temporanei e senza usare mouse 
 
 ```powershell
 cargo test
+node tests\all.mjs target\release\hasty.exe     # tutti quelli qui sotto insieme, tranne le due misure finali: circa tre minuti, serve la rete
 node tests\e2e.mjs target\release\hasty.exe     # le funzioni principali
 node tests\use.mjs target\release\hasty.exe     # l'uso di ogni giorno e i casi limite: qualche minuto
 node tests\faults.mjs target\release\hasty.exe  # il motore che cade o si ferma: un minuto

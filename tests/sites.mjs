@@ -1,4 +1,4 @@
-// Real, heavy sites on the real EXE: node tests/sites.mjs <hasty.exe> [address…]
+// Real, heavy sites on the real EXE: node tests/sites.mjs <hasty.exe> [address… | 1/3: the first third of them]
 // Needs the network, so a failure may be the site's. It opens and scrolls: no account, no form, no consent given.
 // Each site is opened as the browser comes, then with every block off: what goes wrong only the first time is ours.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -6,8 +6,9 @@ import { dirname } from 'node:path';
 import { Browser, check, failed, until, wait } from './live.mjs';
 
 const [exe, ...asked] = process.argv.slice(2), b = new Browser(exe, 9335, 'siti');
-const sites = asked.length ? asked : ['https://it.wikipedia.org/wiki/Napoli', 'https://www.youtube.com/', 'https://github.com/microsoft/vscode', 'https://www.google.com/maps/@40.85,14.27,13z',
-  'https://www.corriere.it/', 'https://www.repubblica.it/', 'https://haste.it/', 'https://www.openstreetmap.org/#map=13/40.85/14.27', 'https://www.bbc.com/news', 'https://developer.mozilla.org/it/docs/Web/CSS', 'https://www.amazon.it/', 'https://www.reddit.com/'];
+const [part, of] = asked[0]?.match(/^(\d)\/(\d)$/)?.slice(1).map(Number) ?? [];
+const sites = asked.length && !of ? asked : ['https://it.wikipedia.org/wiki/Napoli', 'https://www.youtube.com/', 'https://github.com/microsoft/vscode', 'https://www.google.com/maps/@40.85,14.27,13z',
+  'https://www.corriere.it/', 'https://www.repubblica.it/', 'https://haste.it/', 'https://www.openstreetmap.org/#map=13/40.85/14.27', 'https://www.bbc.com/news', 'https://developer.mozilla.org/it/docs/Web/CSS', 'https://www.amazon.it/', 'https://www.reddit.com/'].filter((_, i) => !of || i % of === part - 1);
 
 async function visit(url) {
   const p = await b.talk((await b.targets())[0]);

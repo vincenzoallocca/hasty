@@ -1,4 +1,4 @@
-// The ad blocker on the real EXE: node tests/shield.mjs <hasty.exe> [web]
+// The ad blocker on the real EXE: node tests/shield.mjs <hasty.exe> [web]; web1, web2 and web3 are only the real sites, a third each.
 // It downloads the real lists once. The scriptlets and the hiding are tried on a local site; with "web" real sites
 // are opened too, with the blocker and without: how many requests are stopped, and how long the pages take.
 import { execFileSync } from 'node:child_process';
@@ -106,6 +106,7 @@ try {
   await b.start([`${base}/`], flags); let p = await b.talk(await b.page(base));
   const dat = join(b.data, 'filtri/blocco.dat'), t0 = Date.now();
   check('the lists arrive by themselves', await until(() => existsSync(dat), 90000)); console.log(`     ${Date.now() - t0} ms after the page, ${(statSync(dat).size / 1048576).toFixed(1)} MB on disk`);
+  if (/\d/.test(web)) { p.close(); await wait(500); await b.stop(); } else {
   await wait(500); await p.send('Page.reload'); await wait(2500);
   const see = await p.run(`({plain:${shown('#buono')},photo:${shown('#foto')},broken:${shown('#rotta')},google:${shown('.' + AD)},banner:${shown('.' + BANNER)},frame:${shown('#rete')},pixel:${shown('#conta')},inner:${shown('#dentro')}})`);
   check('ads are hidden, the holes of refused ones too, and nothing else', JSON.stringify(see) === JSON.stringify({ plain: true, photo: true, broken: true, google: false, banner: false, frame: false, pixel: false, inner: true }), see);
@@ -149,8 +150,9 @@ try {
     check(`${name}(${words})`, JSON.stringify(got ?? null) === JSON.stringify(want), got);
   }
   p.close(); check('the window lived through it', await b.stop() === 0);
+  }
 
-  if (web) for (const url of ['https://www.corriere.it/', 'https://www.repubblica.it/', 'https://www.ilmeteo.it/', 'https://www.giallozafferano.it/', 'https://www.speedtest.net/it']) {
+  if (web) for (const url of ['https://www.corriere.it/', 'https://www.repubblica.it/', 'https://www.ilmeteo.it/', 'https://www.giallozafferano.it/', 'https://www.speedtest.net/it'].filter((_, i) => !/\d/.test(web) || i % 3 === web.at(-1) - 1)) {
     const run = [];
     for (const on of [true, false]) {
       // What is put in the bar while the page of last time still comes would be written over.

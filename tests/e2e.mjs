@@ -6,12 +6,14 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const exe = process.argv[2], data = mkdtempSync(join(tmpdir(), 'hasty-e2e-')), PORT = 9333;
+const exe = process.argv[2], data = mkdtempSync(join(tmpdir(), 'hasty-e2e-')), PORT = +process.env.HASTY_PORT || 9333;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 let failed = 0;
 const check = (name, ok, got = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' → ' + JSON.stringify(got)}`); failed += !ok; };
 
+let opened = 0;
 const site = createServer((q, a) => {
+  if (q.url === '/') opened++;
   const html = (t, b) => { a.setHeader('content-type', 'text/html'); a.end(`<!DOCTYPE html><title>${t}</title>${b}`); };
   if (q.url === '/bank') return html('banca', '<p>banca');
   if (q.url === '/two') return html('due', '<p>due<script>window.linked = !!window.opener</script>');
@@ -39,13 +41,16 @@ async function talk(t) {
 }
 const page = (url, ms) => until(async () => (await targets()).find(t => t.url.startsWith(url)), ms);
 const start = (...args) => spawn(exe, [`--data=${data}`, ...args], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` } });
+// Finds the window by its process, on whatever desktop this runs.
+const HAND = `Add-Type 'using System;using System.Runtime.InteropServices;public class M{[DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);public static IntPtr Top(uint pid){var h=IntPtr.Zero;while((h=FindWindowEx(IntPtr.Zero,h,"Hasty",null))!=IntPtr.Zero){uint p;GetWindowThreadProcessId(h,out p);if(p==pid)break;}return h;}[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string l);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,System.Text.StringBuilder l);}';`;
+const ask = p => execFileSync('powershell', ['-NoProfile', '-Command', `${HAND}[void][M]::PostMessage([M]::Top(${p.pid}),0x10,[IntPtr]::Zero,[IntPtr]::Zero)`], { stdio: 'ignore' });
 // Closes by window message, as the cross does, so the session is written.
-const stop = async p => { execFileSync('taskkill', ['/PID', String(p.pid)], { stdio: 'ignore' }); await until(() => p.exitCode !== null, 8000); };
+const stop = async p => { ask(p); await until(() => p.exitCode !== null, 8000); };
 const gone = () => until(async () => { try { await targets(); return false; } catch { return true; } }, 10000);
 const ads = `(async()=>{const r={};for(const [k,u] of [['ads','https://static.criteo.net/js/ld/publishertag.js'],['tracker','https://static.hotjar.com/c/hotjar-1.js']])
   r[k]=await new Promise(d=>{const s=document.createElement('script');s.src=u;s.onload=()=>d('loaded');s.onerror=()=>d('refused');document.head.append(s)});return r})()`;
 // Types in the address bar by message, without taking the keyboard.
-const type = (p, text) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Runtime.InteropServices;public class M{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string l);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,System.Text.StringBuilder l);}';$e=[M]::FindWindowEx((Get-Process -Id ${p.pid}).MainWindowHandle,[IntPtr]::Zero,'Edit',$null);${text === null ? '' : `[void][M]::SendMessage($e,0xC,[IntPtr]::Zero,'${text}');[void][M]::SendMessage($e,0x100,[IntPtr]13,$null);Start-Sleep -m 1500;`}$b=New-Object Text.StringBuilder 999;[void][M]::SendMessage($e,0xD,[IntPtr]999,$b);$b.ToString()`]).toString().trim();
+const type = (p, text) => execFileSync('powershell', ['-NoProfile', '-Command', `${HAND}$e=[M]::FindWindowEx([M]::Top(${p.pid}),[IntPtr]::Zero,'Edit',$null);${text === null ? '' : `[void][M]::SendMessage($e,0xC,[IntPtr]::Zero,'${text}');[void][M]::SendMessage($e,0x100,[IntPtr]13,$null);Start-Sleep -m 1500;`}$b=New-Object Text.StringBuilder 999;[void][M]::SendMessage($e,0xD,[IntPtr]999,$b);$b.ToString()`]).toString().trim();
 const saved = () => JSON.parse(readFileSync(join(data, 'profili/Principale/sessione.json')));
 const visits = () => { const f = join(data, 'profili/Principale/history.jsonl'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).length : 0; };
 
@@ -58,7 +63,7 @@ mkdirSync(chrome, { recursive: true });
 writeFileSync(join(chrome, 'Bookmarks'), JSON.stringify({ roots: { bookmark_bar: { children: [url('Uno', `${base}/`),
   url('<img src=x onerror="document.title=1">', 'https://ostile.example/"><script>document.title=1</script>'), { children: [url('copia', `${base}/`), url('no', 'javascript:alert(1)')] }] } } }));
 // Presses a key by message, without taking the keyboard.
-const press = (p, vk) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Runtime.InteropServices;public class K{[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);}';[void][K]::PostMessage((Get-Process -Id ${p.pid}).MainWindowHandle,0x100,[IntPtr]${vk},[IntPtr]1)`]);
+const press = (p, vk) => execFileSync('powershell', ['-NoProfile', '-Command', `${HAND}[void][M]::PostMessage([M]::Top(${p.pid}),0x100,[IntPtr]${vk},[IntPtr]1)`]);
 
 // Answers the question the window is asking, and gives its words; nothing when it asks none.
 const answer = (p, yes) => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class Q{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t);[DllImport("user32.dll")]public static extern int GetWindowThreadProcessId(IntPtr h,out int p);[DllImport("user32.dll")]public static extern int GetDlgItem(IntPtr h,int i);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
@@ -113,8 +118,9 @@ try {
 
   // The engine dies: the tab must come back without the user doing anything.
   const engine = execFileSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' and ParentProcessId=${app.pid}").ProcessId`]).toString().trim();
-  execFileSync('taskkill', ['/F', '/PID', engine], { stdio: 'ignore' });
-  await gone(); check('the page returns after the engine dies', await page(base, 20000)); check('…and the window never closed', app.exitCode === null);
+  const were = opened; execFileSync('taskkill', ['/F', '/PID', engine], { stdio: 'ignore' });
+  // Asked of the site: now and then the port these checks look through does not open again with the new engine.
+  check('the page returns after the engine dies', await until(() => opened > were, 20000)); check('…and the window never closed', app.exitCode === null);
   await wait(800); await stop(app); check('it closes when asked', app.exitCode === 0, app.exitCode); await gone();
 
   app = start(); check('the session returns', await page(base)); await wait(500); await stop(app); await gone();
@@ -125,7 +131,7 @@ try {
   await p.run(`document.cookie='a=1;max-age=999';localStorage.a=1`); p.close(); await wait(1800); await stop(app); await gone();
   check('a private window leaves no history', visits() === before && saved().tabs.length === 1);
   app = start('--private', `${base}/`); p = await talk(await page(base)); await wait(300);
-  check('…and no cookies or storage', await p.run(`document.cookie+(localStorage.a??'')`) === ''); p.close(); await stop(app); await gone();
+  await until(() => p.run(`document.readyState==='complete'&&location.href==='${base}/'`)); r = await p.send('Runtime.evaluate', { expression: `document.cookie+(localStorage.a??'')`, returnByValue: true }); check('…and no cookies or storage', r.result?.value === '', r); p.close(); await stop(app); await gone();
 
   // A new profile: the welcome, another browser's bookmarks, undo, settings, help.
   const fresh = join(data, 'nuovo'), mine = f => JSON.parse(readFileSync(join(fresh, 'profili/Principale', f)));
@@ -151,7 +157,6 @@ try {
 
   // Unsaved work, sites that ask, and addresses from other programs.
   const day = join(data, 'giorno'), urls = async () => (await targets()).map(t => t.url);
-  const ask = p => execFileSync('taskkill', ['/PID', String(p.pid)], { stdio: 'ignore' });
   const tap = async what => { const c = await p.run(`(()=>{const r=document.querySelector('${what}').getBoundingClientRect();return [r.x+9,r.y+9]})()`); for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: c[0], y: c[1], button: 'left', clickCount: 1 }); await wait(400); };
   app = start(`--data=${day}`, `${base}/form`); await page(`${base}/form`); await wait(800); await stop(app);
   check('a page nobody touched cannot hold the window', app.exitCode === 0, app.exitCode); if (app.exitCode === null) app.kill(); await gone();

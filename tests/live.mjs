@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 export const wait = ms => new Promise(r => setTimeout(r, ms));
 export async function until(what, ms = 15000) {
-  for (const end = Date.now() + ms; Date.now() < end; await wait(150)) { try { const r = await what(); if (r) return r; } catch {} }
+  for (const end = Date.now() + ms; Date.now() < end; await wait(60)) { try { const r = await what(); if (r) return r; } catch {} }
 }
 export let failed = 0;
 export const check = (name, ok, got = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' → ' + JSON.stringify(got)}`); failed += !ok; return !!ok; };
@@ -16,7 +16,7 @@ export const check = (name, ok, got = '') => { console.log(`${ok ? 'ok  ' : 'FAI
 export class Browser {
   constructor(exe, port, name) {
     const root = mkdtempSync(join(tmpdir(), `hasty-${name}-`));
-    Object.assign(this, { exe, port, root, data: root, app: null, answers: [] });
+    Object.assign(this, { exe, port: +process.env.HASTY_PORT || port, root, data: root, app: null, answers: [] });
     // One PowerShell for the whole run: starting one for each message would take a second each.
     this.hand = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(import.meta.dirname, 'live.ps1')], { stdio: ['pipe', 'pipe', 'inherit'] });
     createInterface({ input: this.hand.stdout }).on('line', l => this.answers.shift()?.(JSON.parse(l)));

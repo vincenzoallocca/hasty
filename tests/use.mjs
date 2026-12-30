@@ -1,5 +1,5 @@
 // Everyday use on the real EXE: node tests/use.mjs <hasty.exe> [part…]
-// Parts: tabs back memory press handy leave zoom links media access print download rest keeps returns passwords imports lists limits. All of them take a few minutes, with a local
+// Parts: tabs back memory fast press handy leave zoom links media access print download rest keeps returns passwords imports lists limits. All of them take a few minutes, with a local
 // site, one debug port and data folders of its own; no network, and the real keyboard and mouse stay free.
 import { createServer } from 'node:http';
 import { createServer as secure } from 'node:https';
@@ -114,7 +114,7 @@ const parts = {
     const from = await b.spot(0), to = await b.spot(3);
     await b.post(0x201, 1, from); await b.post(0x200, 1, to); await b.post(0x202, 0, to);
     check('a tab dragged far leaves the others in order', await b.tabsAre('b|c|d|*a'), await b.tabs());
-    await wait(1800); check('…and the new order is saved', b.json('sessione.json').tabs.map(t => t.title).join('') === 'bcda', b.json('sessione.json').tabs);
+    check('…and the new order is saved', await until(() => b.json('sessione.json').tabs.map(t => t.title).join('') === 'bcda', 8000), b.json('sessione.json').tabs);
     await b.post(0x201, 1, await b.spot(3)); for (const i of [2, 1, 0]) await b.post(0x200, 1, await b.spot(i)); await b.post(0x202, 0, await b.spot(0));
     check('…and back, one place at a time', await b.tabsAre('*a|b|c|d'), await b.tabs());
 
@@ -144,6 +144,10 @@ const parts = {
     check('short of memory, the tab unseen the longest goes first', gone.join() === 'tre,uno', gone); await wait(11000);
     check('…never the one written in, nor the one on screen', await asleep() === 2, await asleep()); await b.select(1); check('…whose words are still there', await until(() => b.on(open[1], `document.querySelector('#t').value==='a mano'`), 5000));
     await b.select(2); check('…and one that went comes back', await b.page(open[2], 8000)); await b.stop();
+  },
+  async fast() {
+    const folder = (name, mode) => { const d = join(b.data, 'profili', name); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'impostazioni.json'), JSON.stringify({ import_seen: true, welcome: false, mode })); };
+    const names = ['uno', 'due', 'tre', 'quattro'], open = names.map(n => `${base}/${n}`), asleep = async () => (await b.targets()).filter(t => t.url.startsWith(base)).length;
     // The fast mode keeps them all while there is room.
     folder('Principale', 2); await b.start(['--minute=1', '--free=50', open[0], open[1]]); await b.page(open[1]); await b.select(0); await b.page(open[0]); await wait(32000); check('the fast mode lets nothing go while there is room', await asleep() === 2, await asleep());
     // Another profile, in the balanced mode, while that one is open: the engine is one for both.
@@ -517,7 +521,7 @@ const parts = {
     await p.run(`document.querySelector('#result').hidden=true`); await from(''); await b.file_for(csv); r = await b.box(6); check('a different password is asked about', r.includes('1 password importata è diversa'), r); await wait(600); r = await b.box(6); check('…then the file in the clear', r.includes('Eliminare il file CSV'), r);
     r = await until(result); check('a CSV comes in, without doubles', r?.startsWith('1 password importata su 3. 1 c\'era già. 1 sostituita.') && r.includes('File eliminato') && !existsSync(csv), r);
     await click('#skip'); await wait(900); check('the way on goes back to the welcome', !!(await b.page('hasty://benvenuto/', 3000))); p.close();
-    await b.type('hasty://password/'); p = await b.talk(await b.page('hasty://password/')); await wait(600); const rows = await p.run(`[...document.querySelectorAll('li')].map(l=>l.innerText.replace(/\\s+/g,' ').trim()).join('|')`); check('they are all in the list', rows === 'due.example luca Apri|quattro.example marta Apri|uno.example àнна Apri', rows);
+    await b.type('hasty://password/'); p = await b.talk(await b.page('hasty://password/')); await until(() => p.run(`document.querySelectorAll('li').length>=3`)); await wait(300); const rows = await p.run(`[...document.querySelectorAll('li')].map(l=>l.innerText.replace(/\\s+/g,' ').trim()).join('|')`); check('they are all in the list', rows === 'due.example luca Apri|quattro.example marta Apri|uno.example àнна Apri', rows);
     for (const [n, want] of [[0, 'dal-csv'], [1, 'con, virgola'], [2, 'p"à, ss€1']]) { await p.run(`document.querySelectorAll('li button')[${n}].click()`); await wait(400); const got = await p.run(`document.querySelector('#pw-pass').value`); check(`…whole: ${n + 1}`, got === want, got); await click('[data-a=pw-close]'); }
     p.close(); await b.stop();
     // A profile already in use is offered it once.
