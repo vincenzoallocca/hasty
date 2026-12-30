@@ -383,7 +383,6 @@ pub fn run(args: Args) -> Result<()> {
         let _ = SetWindowSubclass(edit, Some(address), 1, 0);
         // Without this a long address is cut where it is pasted, and leads somewhere else.
         SendMessageW(edit, EM_SETLIMITTEXT, Some(WPARAM(0)), None);
-        a.suggestions()?;
         let mut tool = TTTOOLINFOW { cbSize: size_of::<TTTOOLINFOW>() as u32, uFlags: TTF_SUBCLASS | TTF_IDISHWND, hwnd, uId: hwnd.0 as usize, lpszText: PWSTR(-1isize as _), ..Default::default() };
         SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&mut tool as *mut _ as isize)));
         a.border();
@@ -416,6 +415,10 @@ pub fn run(args: Args) -> Result<()> {
             let _ = SetPropW(hwnd, &mark, Some(HANDLE(1 as _)));
         }
 
+        // Before the window shows: the engine takes a quarter of a second, and does it meanwhile.
+        engine::start(&base.join("motore")).map_err(|e| Error::new(e.code(), format!("Manca il motore web WebView2 di Microsoft, che fa parte di Windows 11. Si reinstalla da go.microsoft.com/fwlink/p/?LinkId=2124703\n\n{}", e.message())))?;
+        a.wake(a.current());
+
         let mut how = SW_SHOWDEFAULT;
         if let Some([l, t, r, b, max]) = session.window {
             let area = RECT { left: l, top: t, right: r, bottom: b };
@@ -433,10 +436,11 @@ pub fn run(args: Args) -> Result<()> {
         let _ = ShowWindow(hwnd, how);
         a.select(active);
         a.weigh();
+        // The list costs as much as the window does: it comes once that is on screen.
+        a.suggestions()?;
         if unread {
             a.notice("Non riesco a leggere le schede dell'ultima volta. Non le ho toccate: chiudi e riapri Hasty per ritrovarle.");
         }
-        engine::start(&base.join("motore")).map_err(|e| Error::new(e.code(), format!("Manca il motore web WebView2 di Microsoft, che fa parte di Windows 11. Si reinstalla da go.microsoft.com/fwlink/p/?LinkId=2124703\n\n{}", e.message())))?;
         SetTimer(Some(hwnd), TICK, 10_000, None);
 
         let mut m = MSG::default();

@@ -40,6 +40,8 @@ Compared on 26 December 2026.
 
 Sources: [WebView2 process model](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-model), [CEF builds](https://cef-builds.spotifycdn.com/index.json), [CEF branches](https://chromiumembedded.github.io/cef/branches_and_building), [Servo 0.9](https://servo.org/blog/2026/12/11/servo-0.9.0-release/), [Servo's sandbox code](https://github.com/servo/servo/blob/v0.9.0/components/constellation/sandboxing.rs).
 
+Two things keep it quick. `app::run` starts the engine before the window shows: it takes a quarter of a second, and does it while the window is drawn. And `engine::KEPT` turns on the engine's Back/Forward cache, which WebView2 leaves off: a page gone back to is there in some 15 ms, as it was left. It holds two pages for two minutes, some 85 MB; six pages took over 400. Its names are the engine's own and may go away with an update: pages would then load again.
+
 The cost of the choice: it is Chromium underneath, and its memory is the engine's, not ours to shrink. What the browser can do is start fewer engine processes and rest the ones nobody looks at. Servo is worth another look when it has a sandbox on Windows: only `engine.rs` would change.
 
 ## Memory

@@ -1,5 +1,5 @@
 // Everyday use on the real EXE: node tests/use.mjs <hasty.exe> [part…]
-// Parts: tabs leave zoom links media access print download rest keeps returns passwords imports lists limits. All of them take a few minutes, with a local
+// Parts: tabs back leave zoom links media access print download rest keeps returns passwords imports lists limits. All of them take a few minutes, with a local
 // site, one debug port and data folders of its own; no network, and the real keyboard and mouse stay free.
 import { createServer } from 'node:http';
 import { createServer as secure } from 'node:https';
@@ -222,6 +222,22 @@ const parts = {
     await wait(500); await b.close(); check('…and a download cut short does not hold it any more', await until(() => b.app.exitCode === 0, 8000)); await b.gone();
   },
 
+  // Back and Forward show the page as it was left, not one loaded again.
+  async back() {
+    b.fresh('indietro'); const at = async () => { const p = await b.talk(await b.page('http')); const r = await p.run(`[location.pathname,window.mark??0,Math.round(devicePixelRatio*100),Math.round(scrollY),document.querySelector('#t').value]`); p.close(); return JSON.stringify(r); };
+    await b.start([`${base}/uno`]); let p = await b.talk(await b.page(`${base}/uno`)); await wait(500); const plain = Math.round(await p.run('devicePixelRatio') * 100), big = Math.round(plain * 1.1);
+    await b.key(0xbb, 1); await until(async () => await p.run('devicePixelRatio') * 100 > plain);
+    await p.click('#t'); await p.send('Input.insertText', { text: 'a mano' }); await p.run(`window.mark=7;document.body.style.height='4000px';scrollTo(0,900)`); p.close();
+    await b.type(`${other}/due`); await b.tabsAre('*due'); await wait(500); check('another site has its own size', await at() === JSON.stringify(['/due', 0, plain, 0, '']), await at());
+    const step = async (n, name) => { const q = await b.talk(await b.page('http')); q.run(`history.go(${n})`); await b.tabsAre(`*${name}`); await wait(400); q.close(); };
+    await step(-1, 'uno'); check('going back brings the page as it was left, with its size', await at() === JSON.stringify(['/uno', 7, big, 900, 'a mano']), await at());
+    check('…and its address', await b.bar() === `${base}/uno`, await b.bar());
+    await step(1, 'due'); check('…and forward the other', await at() === JSON.stringify(['/due', 0, plain, 0, '']), await at());
+    await step(-1, 'uno'); p = await b.talk(await b.page(base)); await p.run('scrollTo(0,0)'); await wait(200); await p.click('#l'); check('a page brought back still works', await b.tabsAre('*arrivo'), await b.tabs()); p.close();
+    // Hasty's own pages are always made anew.
+    await b.type('hasty://cronologia/'); await b.tabsAre('*Cronologia'); await b.type(`${base}/nuova`); await b.tabsAre('*nuova'); await wait(500);
+    p = await b.talk(await b.page(base)); p.run('history.back()'); await b.tabsAre('*Cronologia'); p.close(); check('the history gone back to knows the last page', await until(() => b.on('hasty://', `document.body.innerText.includes('nuova')`), 4000)); await b.stop();
+  },
   async rest() {
     // Two seconds stand for a minute: asleep after 5, unloaded after 15 (5 if the memory is nearly full).
     await b.start(['--minute=2', `${base}/ferma`, `${base}/scritta`, `${base}/suona`, `${base}/davanti`]);
@@ -443,7 +459,7 @@ const parts = {
     const set = (k, v) => p.run(`{const c=document.querySelector('#${k}');c[c.type==='checkbox'?'checked':'value']=${JSON.stringify(v)};c.dispatchEvent(new Event('change',{bubbles:true}))}`);
     const all = { search: 'https://www.ecosia.org/search?q={q}', restore: false, look: '2', sleep_after: '15', history: false, block_ads: false, allow: 'meteo.it', tracking: '3', save_passwords: false, suggest: false };
     await p.send('Page.navigate', { url: 'hasty://impostazioni/' }); await wait(700); for (const [k, v] of Object.entries(all)) { await set(k, v); await wait(150); }
-    p.close(); await wait(500); await b.stop(); await b.start(); await b.key(0xbc, 1); p = await b.talk(await b.page('hasty://impostazioni/')); await wait(500);
+    p.close(); await wait(500); await b.stop(); await b.start(); await b.page(''); await wait(700); await b.key(0xbc, 1); p = await b.talk(await b.page('hasty://impostazioni/')); await wait(500);
     const kept = await p.run(`Object.fromEntries([...document.querySelectorAll('[data-k]')].map(c=>[c.id,c.type==='checkbox'?c.checked:c.value]))`);
     check('every setting is there after a restart', JSON.stringify(kept) === JSON.stringify(Object.fromEntries(Object.keys(kept).map(k => [k, all[k]]))) && Object.keys(kept).length === 10, kept);
     check('…the tabs are not brought back, and pages are dark', (await b.tabs()).length === 1 && await p.run(`matchMedia('(prefers-color-scheme:dark)').matches`), await b.tabs());

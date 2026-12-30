@@ -145,7 +145,8 @@ try {
   if (web) for (const url of ['https://www.corriere.it/', 'https://www.repubblica.it/', 'https://www.ilmeteo.it/', 'https://www.giallozafferano.it/', 'https://www.speedtest.net/it']) {
     const run = [];
     for (const on of [true, false]) {
-      await b.start(); if (b.json('impostazioni.json').block_ads === on ? false : true) { await b.key('B', 3); await b.menu(); await b.pick(3); await wait(600); }
+      // What is put in the bar while the page of last time still comes would be written over.
+      await b.start(); await b.page(''); await wait(1000); if (b.json('impostazioni.json').block_ads === on ? false : true) { await b.key('B', 3); await b.menu(); await b.pick(3); await wait(600); }
       const p = await b.talk(await b.page('')); await p.send('Network.enable'); const t0 = Date.now(); await b.type(url);
       await until(() => p.run(`location.protocol==='https:'&&document.readyState==='complete'`), 25000); const ms = Date.now() - t0; await wait(4000);
       const sent = p.heard.filter(e => e.method === 'Network.requestWillBeSent').length, bytes = p.heard.filter(e => e.method === 'Network.loadingFinished').reduce((n, e) => n + e.params.encodedDataLength, 0);

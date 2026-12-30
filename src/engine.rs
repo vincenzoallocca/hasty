@@ -74,6 +74,11 @@ fn flag(get: impl FnOnce(*mut BOOL) -> Result<()>) -> bool {
     get(&mut b).is_ok() && b.as_bool()
 }
 
+/// Back and Forward show the page as it was, at once, instead of loading it again. The engine can but
+/// leaves it off. Two pages for two minutes: each costs some 40 MB, and six, its own measure, far more.
+/// One day the engine may drop these names: the pages would load again, as before.
+const KEPT: &str = "--enable-features=BackForwardCache,BackForwardCacheSize:cache_size/2/foreground_cache_size/2,BackForwardCacheTimeToLiveControl:time_to_live_seconds/120";
+
 pub fn start(data: &Path) -> Result<()> {
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
@@ -81,6 +86,7 @@ pub fn start(data: &Path) -> Result<()> {
         scheme.set_treat_as_secure(true);
         scheme.set_has_authority_component(true);
         options.set_scheme_registrations(vec![Some(scheme.into())]);
+        options.set_additional_browser_arguments(KEPT.into());
         let options: ICoreWebView2EnvironmentOptions = options.into();
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),
