@@ -45,17 +45,11 @@ Get-FileHash hasty.exe
 
 ## Quanta memoria usa
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/memoria-scuro.svg">
-  <img src="docs/img/memoria-chiaro.svg" alt="Memoria usata in MB. Finestra vuota: Hasty 144, Chrome 354. Quattro pagine aperte: Hasty 404, Chrome 420. Le stesse quattro schede riaperte: Hasty 211, Chrome 451." width="100%">
-</picture>
+<img src="docs/img/memoria.svg" alt="Memoria usata in MB. Finestra vuota: Hasty 144, Chrome 354. Quattro pagine aperte: Hasty 404, Chrome 420. Le stesse quattro schede riaperte: Hasty 211, Chrome 451." width="100%">
 
 **Appena aperto, e quando riapri le schede di ieri, usa meno della metà della memoria di Chrome.** Riaprendo la sessione Hasty carica solo la scheda che guardi, e le altre aspettano; Chrome le ricarica tutte. Con le stesse pagine aperte i due si equivalgono, perché il motore è lo stesso.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/finestra-scuro.svg">
-  <img src="docs/img/finestra-chiaro.svg" alt="Memoria di Hasty 0.1.8 in MB. La finestra ne usa fra 10 e 14. In totale, con il motore web: 144 con la finestra vuota, 404 con quattro pagine, 211 riaprendo le stesse quattro schede." width="100%">
-</picture>
+<img src="docs/img/finestra.svg" alt="Memoria di Hasty 0.1.8 in MB. La finestra ne usa fra 10 e 14. In totale, con il motore web: 144 con la finestra vuota, 404 con quattro pagine, 211 riaprendo le stesse quattro schede." width="100%">
 
 <details>
 <summary><b>I numeri in tabella, e come sono stati misurati</b></summary>
@@ -85,10 +79,7 @@ powershell -File tests\memory.ps1 -Kind chrome -Exe "C:\Program Files\Google\Chr
 
 ### Quanto pesa il file
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/peso-scuro.svg">
-  <img src="docs/img/peso-chiaro.svg" alt="Peso su disco in MB. Hasty 2,4, Firefox 362, Chrome 531. Il motore WebView2, che Windows 11 ha già, non è contato per Hasty." width="100%">
-</picture>
+<img src="docs/img/peso.svg" alt="Peso su disco in MB. Hasty 2,4, Firefox 362, Chrome 531. Il motore WebView2, che Windows 11 ha già, non è contato per Hasty." width="100%">
 
 Hasty è leggero perché usa il motore che Windows 11 ha già. Sul PC di prova WebView2 occupa 952 MB, con o senza Hasty; Firefox e Chrome invece portano il proprio. Per loro è contata la cartella del programma, senza i dati personali.
 
